@@ -1,0 +1,2443 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 180 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function userExists() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function tokenEmailLower() {
+      return (('email' in request.auth.token) && request.auth.token.email is string)
+        ? request.auth.token.email.lower()
+        : '';
+    }
+
+    function adminDocExists() {
+      return exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function adminDoc() {
+      return get(/databases/$(database)/documents/admins/$(request.auth.uid)).data;
+    }
+
+    // Trusted RBAC checks anchored on verified Firestore UID record (never client payload)
+    // Bootstrapped owner record strictly requires email_verified == true
+    function isSuperAdmin() {
+      return isVerifiedUser() && (
+        tokenEmailLower() == 'tderiv35@gmail.com' ||
+        (userExists() && userDoc().role == 'super_admin' && userDoc().status == 'active') ||
+        (adminDocExists() && ('role' in adminDoc()) && adminDoc().role == 'super_admin')
+      );
+    }
+
+    function isAdminOrAbove() {
+      return isSuperAdmin() || (
+        isVerifiedUser() && (
+          (userExists() && userDoc().role == 'admin' && userDoc().status == 'active') ||
+          (adminDocExists() && (!('role' in adminDoc()) || adminDoc().role in ['admin', 'super_admin']))
+        )
+      );
+    }
+
+    function isStaffOrAbove() {
+      return isAdminOrAbove() || (
+        isVerifiedUser() &&
+        userExists() &&
+        userDoc().role == 'staff' &&
+        userDoc().status == 'active'
+      );
+    }
+
+    function hasStaffPermission(perm) {
+      return isSuperAdmin() || (
+        isVerifiedUser() &&
+        userExists() &&
+        userDoc().status == 'active' &&
+        userDoc().role in ['staff', 'admin'] &&
+        ('permissions' in userDoc()) &&
+        userDoc().permissions is list &&
+        perm in userDoc().permissions
+      );
+    }
+
+    function isAssignedStaffForData(data) {
+      return isVerifiedUser() &&
+        userExists() &&
+        userDoc().role == 'staff' &&
+        userDoc().status == 'active' &&
+        data.role == 'client' && (
+          (('assignedReviewerUid' in data) && data.assignedReviewerUid == request.auth.uid) ||
+          hasStaffPermission('activate_any_client')
+        );
+    }
+
+    function isNonNegNumber(n) {
+      return n is number && n >= 0 && n <= 10000000;
+    }
+
+    function isCurrency(c) {
+      return c in ['USD', 'NGN', 'KES', 'GHS'];
+    }
+
+    function isTier(t) {
+      return t in ['starter', 'growth', 'pro'];
+    }
+
+    function isValidRole(r) {
+      return r in ['client', 'staff', 'admin', 'super_admin'];
+    }
+
+    function isValidStatus(s) {
+      return s in ['active', 'pending', 'suspended', 'disabled'];
+    }
+
+    // Validation Blueprints
+    function isValidUser(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'role', 'status', 'onboardingComplete',
+          'tier', 'currency', 'walletBalance', 'pendingBalance',
+          'totalEarned', 'totalWithdrawn', 'videosWatchedToday',
+          'lastWatchDate', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'preferredName', 'handle', 'photoURL', 'gender', 'role',
+          'department', 'position', 'permissions', 'status', 'emailVerified',
+          'onboardingComplete', 'onboardingStep', 'tier', 'currency', 'country',
+          'county', 'city', 'locationType', 'accountType', 'occupation', 'joinReason',
+          'preferredContact', 'businessName', 'businessCategory', 'businessLocation',
+          'businessWebsite', 'businessRegNumber', 'staffIdNumber', 'adminIdNumber',
+          'termsAccepted', 'privacyAccepted', 'termsAcceptedAt', 'privacyAcceptedAt',
+          'termsVersion', 'privacyVersion', 'accuracyConfirmed', 'accuracyConfirmedAt',
+          'walletBalance', 'pendingBalance', 'totalEarned', 'totalWithdrawn',
+          'videosWatchedToday', 'lastWatchDate', 'lastInviteId',
+          'clientId', 'approvalStatus', 'statusReason', 'restrictions',
+          'membershipStatus', 'membershipStartedAt', 'membershipExpiresAt',
+          'registrationMethod', 'phoneVerified', 'outstandingFeeUsd',
+          'activationPaid', 'reviewNotes',
+          'registrationReference', 'registrationSubmittedAt', 'emailVerifiedAt',
+          'resubmittedAt', 'approvedAt', 'approvedBy',
+          'rejectedAt', 'rejectedBy', 'rejectionReason',
+          'suspendedAt', 'suspendedBy', 'suspensionReason',
+          'correctionRequest', 'registrationHistory', 'referralCodeUsed',
+          'workplaceWelcomeSeen', 'workplaceWelcomeSeenAt', 'workplaceAccessGrantedAt',
+          'activatedAt', 'accountLifecycleStatus',
+          'postActivationReviewStatus', 'postActivationReviewNote',
+          'postActivationReviewedAt', 'postActivationReviewedBy',
+          'phoneVerificationStatus', 'supportingDocsStatus',
+          'missingInfoRequest', 'policyAcceptancesVerifiedAt', 'recoveryMigratedAt',
+          'contactPhone', 'assignedReviewerUid', 'assignedReviewerName',
+          'assignedReviewerEmail', 'assignedAt', 'assignedBy',
+          'activatedByUid', 'activatedByEmail', 'internalReviewNotes',
+          'onboardingTriggerId', 'onboardingTriggeredAt',
+          'welcomePopupSeen', 'welcomePopupSeenAt',
+          'tutorialStarted', 'tutorialCompleted', 'tutorialCompletedAt',
+          'currentTutorialStep', 'lastTutorialUpdate',
+          'lastActivityAt', 'lastLoginAt', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && (!('email' in data) || (data.email is string && data.email.size() <= 160))
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && (!('preferredName' in data) || (data.preferredName is string && data.preferredName.size() <= 60))
+        && (!('handle' in data) || (data.handle is string && data.handle.size() <= 40))
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && (!('gender' in data) || (data.gender is string && data.gender.size() <= 30))
+        && (!('department' in data) || (data.department is string && data.department.size() <= 80))
+        && (!('position' in data) || (data.position is string && data.position.size() <= 80))
+        && (!('permissions' in data) || (data.permissions is list && data.permissions.size() <= 20 && (data.permissions.size() == 0 || data.permissions[0] is string)))
+        && (!('emailVerified' in data) || data.emailVerified is bool)
+        && (!('onboardingStep' in data) || (data.onboardingStep is number && data.onboardingStep >= 1 && data.onboardingStep <= 5))
+        && (!('country' in data) || (data.country is string && data.country.size() <= 80))
+        && (!('county' in data) || (data.county is string && data.county.size() <= 80))
+        && (!('city' in data) || (data.city is string && data.city.size() <= 80))
+        && (!('locationType' in data) || (data.locationType is string && data.locationType.size() <= 20))
+        && (!('accountType' in data) || data.accountType in ['individual', 'business'])
+        && (!('occupation' in data) || (data.occupation is string && data.occupation.size() <= 100))
+        && (!('joinReason' in data) || (data.joinReason is string && data.joinReason.size() <= 240))
+        && (!('preferredContact' in data) || (data.preferredContact is string && data.preferredContact.size() <= 30))
+        && (!('businessName' in data) || (data.businessName is string && data.businessName.size() <= 120))
+        && (!('businessCategory' in data) || (data.businessCategory is string && data.businessCategory.size() <= 100))
+        && (!('businessLocation' in data) || (data.businessLocation is string && data.businessLocation.size() <= 160))
+        && (!('businessWebsite' in data) || (data.businessWebsite is string && data.businessWebsite.size() <= 240))
+        && (!('businessRegNumber' in data) || (data.businessRegNumber is string && data.businessRegNumber.size() <= 80))
+        && (!('staffIdNumber' in data) || (data.staffIdNumber is string && data.staffIdNumber.size() <= 60))
+        && (!('adminIdNumber' in data) || (data.adminIdNumber is string && data.adminIdNumber.size() <= 60))
+        && (!('termsAccepted' in data) || data.termsAccepted is bool)
+        && (!('privacyAccepted' in data) || data.privacyAccepted is bool)
+        && (!('termsAcceptedAt' in data) || (data.termsAcceptedAt is string && data.termsAcceptedAt.size() <= 40))
+        && (!('privacyAcceptedAt' in data) || (data.privacyAcceptedAt is string && data.privacyAcceptedAt.size() <= 40))
+        && (!('termsVersion' in data) || (data.termsVersion is string && data.termsVersion.size() <= 40))
+        && (!('privacyVersion' in data) || (data.privacyVersion is string && data.privacyVersion.size() <= 40))
+        && (!('accuracyConfirmed' in data) || data.accuracyConfirmed is bool)
+        && (!('accuracyConfirmedAt' in data) || (data.accuracyConfirmedAt is string && data.accuracyConfirmedAt.size() <= 40))
+        && isValidRole(data.role)
+        && isValidStatus(data.status)
+        && data.onboardingComplete is bool
+        && isTier(data.tier)
+        && isCurrency(data.currency)
+        && isNonNegNumber(data.walletBalance)
+        && isNonNegNumber(data.pendingBalance)
+        && isNonNegNumber(data.totalEarned)
+        && isNonNegNumber(data.totalWithdrawn)
+        && data.videosWatchedToday is number && data.videosWatchedToday >= 0 && data.videosWatchedToday <= 100
+        && data.lastWatchDate is string && data.lastWatchDate.size() <= 20
+        && (!('lastInviteId' in data) || (data.lastInviteId is string && data.lastInviteId.size() <= 128 && data.lastInviteId.matches('^[a-zA-Z0-9_\\-]+$')))
+        && (!('clientId' in data) || (data.clientId is string && data.clientId.size() <= 40))
+        && (!('approvalStatus' in data) || data.approvalStatus in ['pending', 'approved', 'rejected', 'changes_requested'])
+        && (!('statusReason' in data) || (data.statusReason is string && data.statusReason.size() <= 400))
+        && (!('restrictions' in data) || (data.restrictions is list && data.restrictions.size() <= 15))
+        && (!('membershipStatus' in data) || data.membershipStatus in ['active', 'pending', 'suspended', 'cancelled', 'expired'])
+        && (!('membershipStartedAt' in data) || (data.membershipStartedAt is string && data.membershipStartedAt.size() <= 40))
+        && (!('membershipExpiresAt' in data) || (data.membershipExpiresAt is string && data.membershipExpiresAt.size() <= 40))
+        && (!('registrationMethod' in data) || data.registrationMethod in ['google', 'password', 'unknown'])
+        && (!('phoneVerified' in data) || data.phoneVerified is bool)
+        && (!('outstandingFeeUsd' in data) || isNonNegNumber(data.outstandingFeeUsd))
+        && (!('activationPaid' in data) || data.activationPaid is bool)
+        && (!('reviewNotes' in data) || (data.reviewNotes is string && data.reviewNotes.size() <= 500))
+        && (!('registrationReference' in data) || (data.registrationReference is string && data.registrationReference.size() <= 40))
+        && (!('registrationSubmittedAt' in data) || (data.registrationSubmittedAt is string && data.registrationSubmittedAt.size() <= 40))
+        && (!('emailVerifiedAt' in data) || (data.emailVerifiedAt is string && data.emailVerifiedAt.size() <= 40))
+        && (!('resubmittedAt' in data) || (data.resubmittedAt is string && data.resubmittedAt.size() <= 40))
+        && (!('approvedAt' in data) || (data.approvedAt is string && data.approvedAt.size() <= 40))
+        && (!('approvedBy' in data) || (data.approvedBy is string && data.approvedBy.size() <= 160))
+        && (!('rejectedAt' in data) || (data.rejectedAt is string && data.rejectedAt.size() <= 40))
+        && (!('rejectedBy' in data) || (data.rejectedBy is string && data.rejectedBy.size() <= 160))
+        && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 400))
+        && (!('suspendedAt' in data) || (data.suspendedAt is string && data.suspendedAt.size() <= 40))
+        && (!('suspendedBy' in data) || (data.suspendedBy is string && data.suspendedBy.size() <= 160))
+        && (!('suspensionReason' in data) || (data.suspensionReason is string && data.suspensionReason.size() <= 400))
+        && (!('correctionRequest' in data) || data.correctionRequest == null || data.correctionRequest is map)
+        && (!('registrationHistory' in data) || (data.registrationHistory is list && data.registrationHistory.size() <= 40))
+        && (!('referralCodeUsed' in data) || (data.referralCodeUsed is string && data.referralCodeUsed.size() <= 32))
+        && (!('workplaceWelcomeSeen' in data) || data.workplaceWelcomeSeen is bool)
+        && (!('workplaceWelcomeSeenAt' in data) || (data.workplaceWelcomeSeenAt is string && data.workplaceWelcomeSeenAt.size() <= 40))
+        && (!('workplaceAccessGrantedAt' in data) || (data.workplaceAccessGrantedAt is string && data.workplaceAccessGrantedAt.size() <= 40))
+        && (!('activatedAt' in data) || (data.activatedAt is string && data.activatedAt.size() <= 40))
+        && (!('accountLifecycleStatus' in data) || data.accountLifecycleStatus in ['pending_activation', 'under_review', 'information_required', 'active', 'rejected', 'suspended', 'PENDING_EMAIL', 'ACTIVATION_READY', 'ACTIVE_REVIEW_PENDING', 'ACTIVE_VERIFIED', 'CORRECTION_REQUIRED', 'SUSPENDED', 'PENDING_EMAIL_VERIFICATION', 'PENDING_ADMIN_APPROVAL', 'APPROVED', 'ACTIVE', 'REJECTED'])
+        && (!('postActivationReviewStatus' in data) || data.postActivationReviewStatus in ['not_started', 'pending', 'in_review', 'info_requested', 'correction_required', 'completed', 'restricted'])
+        && (!('postActivationReviewNote' in data) || (data.postActivationReviewNote is string && data.postActivationReviewNote.size() <= 500))
+        && (!('postActivationReviewedAt' in data) || (data.postActivationReviewedAt is string && data.postActivationReviewedAt.size() <= 40))
+        && (!('postActivationReviewedBy' in data) || (data.postActivationReviewedBy is string && data.postActivationReviewedBy.size() <= 160))
+        && (!('phoneVerificationStatus' in data) || data.phoneVerificationStatus in ['unverified', 'pending', 'verified', 'rejected'])
+        && (!('supportingDocsStatus' in data) || data.supportingDocsStatus in ['not_required', 'pending', 'submitted', 'verified', 'rejected'])
+        && (!('missingInfoRequest' in data) || data.missingInfoRequest == null || data.missingInfoRequest is map)
+        && (!('policyAcceptancesVerifiedAt' in data) || (data.policyAcceptancesVerifiedAt is string && data.policyAcceptancesVerifiedAt.size() <= 40))
+        && (!('recoveryMigratedAt' in data) || (data.recoveryMigratedAt is string && data.recoveryMigratedAt.size() <= 40))
+        && (!('contactPhone' in data) || (data.contactPhone is string && data.contactPhone.size() <= 40))
+        && (!('assignedReviewerUid' in data) || (data.assignedReviewerUid is string && data.assignedReviewerUid.size() <= 128))
+        && (!('assignedReviewerName' in data) || (data.assignedReviewerName is string && data.assignedReviewerName.size() <= 120))
+        && (!('assignedReviewerEmail' in data) || (data.assignedReviewerEmail is string && data.assignedReviewerEmail.size() <= 160))
+        && (!('assignedAt' in data) || (data.assignedAt is string && data.assignedAt.size() <= 40))
+        && (!('assignedBy' in data) || (data.assignedBy is string && data.assignedBy.size() <= 160))
+        && (!('activatedByUid' in data) || (data.activatedByUid is string && data.activatedByUid.size() <= 128))
+        && (!('activatedByEmail' in data) || (data.activatedByEmail is string && data.activatedByEmail.size() <= 160))
+        && (!('internalReviewNotes' in data) || (data.internalReviewNotes is string && data.internalReviewNotes.size() <= 1000))
+        && (!('onboardingTriggerId' in data) || (data.onboardingTriggerId is string && data.onboardingTriggerId.size() <= 80))
+        && (!('onboardingTriggeredAt' in data) || (data.onboardingTriggeredAt is string && data.onboardingTriggeredAt.size() <= 40))
+        && (!('welcomePopupSeen' in data) || data.welcomePopupSeen is bool)
+        && (!('welcomePopupSeenAt' in data) || (data.welcomePopupSeenAt is string && data.welcomePopupSeenAt.size() <= 40))
+        && (!('tutorialStarted' in data) || data.tutorialStarted is bool)
+        && (!('tutorialCompleted' in data) || data.tutorialCompleted is bool)
+        && (!('tutorialCompletedAt' in data) || (data.tutorialCompletedAt is string && data.tutorialCompletedAt.size() <= 40))
+        && (!('currentTutorialStep' in data) || (data.currentTutorialStep is number && data.currentTutorialStep >= 1 && data.currentTutorialStep <= 7))
+        && (!('lastTutorialUpdate' in data) || (data.lastTutorialUpdate is string && data.lastTutorialUpdate.size() <= 40))
+        && (!('lastActivityAt' in data) || data.lastActivityAt is timestamp)
+        && (!('lastLoginAt' in data) || data.lastLoginAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isMatchingInviteClaim(userId) {
+      return ('lastInviteId' in incoming())
+        && isValidId(incoming().lastInviteId)
+        && exists(/databases/$(database)/documents/roleInvites/$(incoming().lastInviteId))
+        && get(/databases/$(database)/documents/roleInvites/$(incoming().lastInviteId)).data.status == 'pending'
+        && get(/databases/$(database)/documents/roleInvites/$(incoming().lastInviteId)).data.email.lower() == tokenEmailLower()
+        && incoming().role == get(/databases/$(database)/documents/roleInvites/$(incoming().lastInviteId)).data.role
+        && incoming().department == get(/databases/$(database)/documents/roleInvites/$(incoming().lastInviteId)).data.department
+        && (
+          !('position' in get(/databases/$(database)/documents/roleInvites/$(incoming().lastInviteId)).data) ||
+          incoming().position == get(/databases/$(database)/documents/roleInvites/$(incoming().lastInviteId)).data.position
+        )
+        && incoming().permissions == get(/databases/$(database)/documents/roleInvites/$(incoming().lastInviteId)).data.permissions
+        && getAfter(/databases/$(database)/documents/roleInvites/$(incoming().lastInviteId)).data.status == 'claimed'
+        && getAfter(/databases/$(database)/documents/roleInvites/$(incoming().lastInviteId)).data.claimedByUid == userId;
+    }
+
+    function isValidPrivateProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'payoutMethod', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'email', 'phone', 'altPhone', 'postalAddress',
+          'businessPhone', 'businessEmail', 'payoutMethod',
+          'bankName', 'accountName', 'accountNumber', 'updatedAt'
+        ])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 30))
+        && (!('altPhone' in data) || (data.altPhone is string && data.altPhone.size() <= 30))
+        && (!('postalAddress' in data) || (data.postalAddress is string && data.postalAddress.size() <= 160))
+        && (!('businessPhone' in data) || (data.businessPhone is string && data.businessPhone.size() <= 30))
+        && (!('businessEmail' in data) || (data.businessEmail is string && data.businessEmail.size() <= 160))
+        && data.payoutMethod in ['bank', 'mobile_money']
+        && (!('bankName' in data) || (data.bankName is string && data.bankName.size() <= 100))
+        && (!('accountName' in data) || (data.accountName is string && data.accountName.size() <= 120))
+        && (!('accountNumber' in data) || (data.accountNumber is string && data.accountNumber.size() <= 40))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoleInvite(data) {
+      return data.keys().hasAll(['id', 'email', 'role', 'department', 'permissions', 'status', 'invitedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'email', 'role', 'department', 'position', 'permissions', 'status', 'invitedBy', 'claimedByUid', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.role in ['staff', 'admin', 'super_admin']
+        && data.department is string && data.department.size() >= 1 && data.department.size() <= 80
+        && (!('position' in data) || (data.position is string && data.position.size() <= 80))
+        && data.permissions is list && data.permissions.size() <= 20 && (data.permissions.size() == 0 || data.permissions[0] is string)
+        && data.status in ['pending', 'claimed', 'revoked']
+        && data.invitedBy is string && data.invitedBy.size() >= 3 && data.invitedBy.size() <= 160
+        && (!('claimedByUid' in data) || (data.claimedByUid is string && data.claimedByUid.size() <= 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuthLog(data) {
+      return data.keys().hasAll(['id', 'uid', 'email', 'role', 'event', 'detail', 'createdAt'])
+        && data.keys().hasOnly(['id', 'uid', 'email', 'role', 'event', 'detail', 'createdAt'])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && isValidRole(data.role)
+        && data.event in ['login', 'invite_claimed', 'account_created', 'access_blocked']
+        && data.detail is string && data.detail.size() >= 2 && data.detail.size() <= 300
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'role', 'createdAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && (!('role' in data) || data.role in ['staff', 'admin', 'super_admin'])
+        && data.createdAt is timestamp;
+    }
+
+    function isValidVideoTask(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'brand', 'category', 'durationSeconds',
+          'rewardUsd', 'description', 'active', 'minTier',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'brand', 'category', 'durationSeconds',
+          'rewardUsd', 'thumbnailUrl', 'description', 'active',
+          'minTier', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 120
+        && data.brand is string && data.brand.size() >= 2 && data.brand.size() <= 80
+        && data.category in ['Fintech', 'Commerce', 'Wellness', 'Mobility']
+        && data.durationSeconds is number && data.durationSeconds >= 5 && data.durationSeconds <= 600
+        && data.rewardUsd is number && data.rewardUsd > 0 && data.rewardUsd <= 50
+        && (!('thumbnailUrl' in data) || (data.thumbnailUrl is string && data.thumbnailUrl.size() <= 500))
+        && data.description is string && data.description.size() >= 4 && data.description.size() <= 500
+        && data.active is bool
+        && isTier(data.minTier)
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVideoCompletion(data) {
+      return data.keys().hasAll(['id', 'userId', 'taskId', 'taskTitle', 'rewardUsd', 'watchDate', 'watchedSeconds', 'createdAt'])
+        && data.keys().hasOnly(['id', 'userId', 'taskId', 'taskTitle', 'rewardUsd', 'watchDate', 'watchedSeconds', 'createdAt'])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 180
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.taskId is string && data.taskId.size() >= 1 && data.taskId.size() <= 128
+        && data.taskTitle is string && data.taskTitle.size() >= 1 && data.taskTitle.size() <= 120
+        && data.rewardUsd is number && data.rewardUsd > 0 && data.rewardUsd <= 15
+        && data.watchDate is string && data.watchDate.size() >= 8 && data.watchDate.size() <= 20
+        && data.watchedSeconds is number && data.watchedSeconds >= 5 && data.watchedSeconds <= 600
+        && data.createdAt is timestamp;
+    }
+
+    function isValidTransaction(data) {
+      return data.keys().hasAll(['id', 'userId', 'type', 'direction', 'amountUsd', 'currency', 'description', 'reference', 'status', 'createdAt'])
+        && data.keys().hasOnly(['id', 'userId', 'type', 'direction', 'amountUsd', 'currency', 'description', 'reference', 'status', 'actorEmail', 'reason', 'idempotencyKey', 'createdAt'])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.type in ['reward', 'withdrawal', 'refund', 'subscription', 'adjustment', 'deposit', 'activation', 'referral', 'assignment_reward', 'video_assessment']
+        && data.direction in ['credit', 'debit']
+        && data.amountUsd is number && data.amountUsd > 0 && data.amountUsd <= 100000
+        && isCurrency(data.currency)
+        && data.description is string && data.description.size() >= 2 && data.description.size() <= 240
+        && data.reference is string && data.reference.size() >= 1 && data.reference.size() <= 100
+        && data.status in ['completed', 'pending', 'failed', 'reversed']
+        && (!('actorEmail' in data) || (data.actorEmail is string && data.actorEmail.size() <= 160))
+        && (!('reason' in data) || (data.reason is string && data.reason.size() <= 300))
+        && (!('idempotencyKey' in data) || (data.idempotencyKey is string && data.idempotencyKey.size() <= 120))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidWithdrawal(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'userName', 'amountUsd', 'currency', 'method',
+          'bankName', 'accountName', 'accountNumber', 'status', 'reference',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'userName', 'amountUsd', 'currency', 'method',
+          'bankName', 'accountName', 'accountNumber', 'status', 'reference',
+          'payoutReference', 'feeUsd', 'netPayableUsd', 'fxRate', 'provider', 'paidAt',
+          'adminNote', 'processedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100
+        && data.amountUsd is number && data.amountUsd >= 5 && data.amountUsd <= 100000
+        && isCurrency(data.currency)
+        && data.method in ['bank', 'mobile_money']
+        && data.bankName is string && data.bankName.size() >= 2 && data.bankName.size() <= 100
+        && data.accountName is string && data.accountName.size() >= 2 && data.accountName.size() <= 120
+        && data.accountNumber is string && data.accountNumber.size() >= 4 && data.accountNumber.size() <= 40
+        && data.status in ['pending', 'under_review', 'approved', 'processing', 'paid', 'failed', 'rejected', 'cancelled']
+        && data.reference is string && data.reference.size() >= 2 && data.reference.size() <= 100
+        && (!('payoutReference' in data) || (data.payoutReference is string && data.payoutReference.size() <= 120))
+        && (!('feeUsd' in data) || isNonNegNumber(data.feeUsd))
+        && (!('netPayableUsd' in data) || isNonNegNumber(data.netPayableUsd))
+        && (!('fxRate' in data) || (data.fxRate is number && data.fxRate > 0 && data.fxRate <= 100000))
+        && (!('provider' in data) || (data.provider is string && data.provider.size() <= 60))
+        && (!('paidAt' in data) || (data.paidAt is string && data.paidAt.size() <= 40))
+        && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 300))
+        && (!('processedBy' in data) || (data.processedBy is string && data.processedBy.size() <= 160))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'userName', 'planTier', 'billingCycle',
+          'amountUsd', 'currency', 'paystackReference', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'userName', 'planTier', 'billingCycle',
+          'amountUsd', 'currency', 'paystackReference', 'status',
+          'adminNote', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100
+        && data.planTier in ['growth', 'pro']
+        && data.billingCycle in ['monthly', 'quarterly']
+        && data.amountUsd is number && data.amountUsd > 0 && data.amountUsd <= 5000
+        && isCurrency(data.currency)
+        && data.paystackReference is string && data.paystackReference.size() >= 4 && data.paystackReference.size() <= 100
+        && data.status in ['pending', 'verified', 'rejected']
+        && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 300))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReview(data) {
+      return data.keys().hasAll(['id', 'userId', 'authorName', 'authorRole', 'rating', 'title', 'body', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'authorName', 'authorRole', 'rating', 'title', 'body', 'status', 'adminResponse', 'moderationReason', 'moderatedBy', 'featuredOnHomepage', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100
+        && data.authorRole is string && data.authorRole.size() >= 1 && data.authorRole.size() <= 80
+        && data.rating is number && data.rating >= 1 && data.rating <= 5
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 120
+        && data.body is string && data.body.size() >= 10 && data.body.size() <= 600
+        && data.status in ['pending', 'published', 'hidden', 'rejected']
+        && (!('adminResponse' in data) || (data.adminResponse is string && data.adminResponse.size() <= 600))
+        && (!('moderationReason' in data) || (data.moderationReason is string && data.moderationReason.size() <= 300))
+        && (!('moderatedBy' in data) || (data.moderatedBy is string && data.moderatedBy.size() <= 160))
+        && (!('featuredOnHomepage' in data) || data.featuredOnHomepage is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTicket(data) {
+      return data.keys().hasAll(['id', 'userId', 'userName', 'category', 'priority', 'subject', 'description', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'userName', 'category', 'priority', 'subject', 'description', 'status', 'adminReply', 'resolvedBy', 'assignedToUid', 'assignedToName', 'assignedDepartment', 'escalated', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100
+        && data.category in ['payout', 'video_task', 'subscription', 'account', 'email_change', 'phone_correction', 'technical', 'other']
+        && data.priority in ['low', 'medium', 'high']
+        && data.subject is string && data.subject.size() >= 4 && data.subject.size() <= 140
+        && data.description is string && data.description.size() >= 10 && data.description.size() <= 1000
+        && data.status in ['open', 'in_review', 'resolved', 'closed']
+        && (!('adminReply' in data) || (data.adminReply is string && data.adminReply.size() <= 1000))
+        && (!('resolvedBy' in data) || (data.resolvedBy is string && data.resolvedBy.size() <= 160))
+        && (!('assignedToUid' in data) || (data.assignedToUid is string && data.assignedToUid.size() <= 128))
+        && (!('assignedToName' in data) || (data.assignedToName is string && data.assignedToName.size() <= 120))
+        && (!('assignedDepartment' in data) || (data.assignedDepartment is string && data.assignedDepartment.size() <= 80))
+        && (!('escalated' in data) || data.escalated is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['id', 'actorUid', 'actorEmail', 'action', 'targetType', 'targetId', 'summary', 'createdAt'])
+        && data.keys().hasOnly(['id', 'actorUid', 'actorEmail', 'action', 'targetType', 'targetId', 'summary', 'previousValue', 'newValue', 'reason', 'result', 'relatedRecordId', 'createdAt'])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
+        && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 160
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 80
+        && data.targetType is string && data.targetType.size() >= 2 && data.targetType.size() <= 60
+        && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128
+        && data.summary is string && data.summary.size() >= 4 && data.summary.size() <= 400
+        && (!('previousValue' in data) || (data.previousValue is string && data.previousValue.size() <= 400))
+        && (!('newValue' in data) || (data.newValue is string && data.newValue.size() <= 400))
+        && (!('reason' in data) || (data.reason is string && data.reason.size() <= 400))
+        && (!('result' in data) || data.result in ['success', 'failed'])
+        && (!('relatedRecordId' in data) || (data.relatedRecordId is string && data.relatedRecordId.size() <= 128))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPlatformConfig(data) {
+      return data.keys().hasAll(['initialized', 'defaultCurrency', 'minWithdrawalUsd', 'maintenanceMode', 'updatedAt'])
+        && data.keys().hasOnly(['initialized', 'defaultCurrency', 'minWithdrawalUsd', 'maintenanceMode', 'updatedAt'])
+        && data.initialized is bool
+        && isCurrency(data.defaultCurrency)
+        && data.minWithdrawalUsd is number && data.minWithdrawalUsd >= 1 && data.minWithdrawalUsd <= 1000
+        && data.maintenanceMode is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlatformSettings(data) {
+      return data.keys().hasAll([
+          'registrationOpen', 'freeRegistration', 'registrationFeeUsd',
+          'requirePaymentBeforeTasks', 'minWithdrawalUsd', 'withdrawalFeePercent',
+          'requireWithdrawalApproval', 'growthMonthlyUsd', 'growthQuarterlyUsd',
+          'proMonthlyUsd', 'proQuarterlyUsd', 'maintenanceMode',
+          'brandTagline', 'supportEmail', 'updatedBy', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'registrationOpen', 'freeRegistration', 'registrationFeeUsd',
+          'requirePaymentBeforeTasks', 'minWithdrawalUsd', 'withdrawalFeePercent',
+          'requireWithdrawalApproval', 'growthMonthlyUsd', 'growthQuarterlyUsd',
+          'proMonthlyUsd', 'proQuarterlyUsd', 'maintenanceMode',
+          'brandTagline', 'supportEmail', 'announcement',
+          'activationFeeUsd', 'activationFeeEnabled', 'requireAdminApproval',
+          'premiumEnabled', 'requireOnboardingComplete',
+          'registrationMode', 'globalFreeRegistration', 'paymentEnforcementMode',
+          'premiumDurationDays', 'withdrawalFeeMandatory', 'maxWithdrawalUsd',
+          'dailyWithdrawalLimitUsd', 'referralCommissionUsd', 'referralCommissionPercent',
+          'maxUploadSizeMb', 'withdrawalProcessingTime', 'marketplaceEnabled',
+          'videoCampaignsEnabled', 'defaultCurrency', 'fxRates',
+          'websiteName', 'primaryColor', 'secondaryColor', 'whatsappNumber',
+          'maintenanceNotice', 'footerNotice', 'logoUrl', 'faviconUrl',
+          'heroBackgroundUrl', 'dashboardWallpaperUrl',
+          'updatedBy', 'updatedAt'
+        ])
+        && data.registrationOpen is bool
+        && data.freeRegistration is bool
+        && data.registrationFeeUsd is number && data.registrationFeeUsd >= 0 && data.registrationFeeUsd <= 500
+        && data.requirePaymentBeforeTasks is bool
+        && data.minWithdrawalUsd is number && data.minWithdrawalUsd >= 1 && data.minWithdrawalUsd <= 1000
+        && data.withdrawalFeePercent is number && data.withdrawalFeePercent >= 0 && data.withdrawalFeePercent <= 25
+        && data.requireWithdrawalApproval is bool
+        && data.growthMonthlyUsd is number && data.growthMonthlyUsd >= 0 && data.growthMonthlyUsd <= 1000
+        && data.growthQuarterlyUsd is number && data.growthQuarterlyUsd >= 0 && data.growthQuarterlyUsd <= 3000
+        && data.proMonthlyUsd is number && data.proMonthlyUsd >= 0 && data.proMonthlyUsd <= 1000
+        && data.proQuarterlyUsd is number && data.proQuarterlyUsd >= 0 && data.proQuarterlyUsd <= 3000
+        && data.maintenanceMode is bool
+        && data.brandTagline is string && data.brandTagline.size() >= 2 && data.brandTagline.size() <= 160
+        && data.supportEmail is string && data.supportEmail.size() >= 3 && data.supportEmail.size() <= 160
+        && (!('announcement' in data) || (data.announcement is string && data.announcement.size() <= 240))
+        && (!('activationFeeUsd' in data) || (data.activationFeeUsd is number && data.activationFeeUsd >= 0 && data.activationFeeUsd <= 500))
+        && (!('activationFeeEnabled' in data) || data.activationFeeEnabled is bool)
+        && (!('requireAdminApproval' in data) || data.requireAdminApproval is bool)
+        && (!('premiumEnabled' in data) || data.premiumEnabled is bool)
+        && (!('requireOnboardingComplete' in data) || data.requireOnboardingComplete is bool)
+        && (!('registrationMode' in data) || data.registrationMode in ['open', 'invite_only', 'suspended', 'closed'])
+        && (!('globalFreeRegistration' in data) || data.globalFreeRegistration is bool)
+        && (!('paymentEnforcementMode' in data) || data.paymentEnforcementMode in ['none', 'before_tasks', 'before_withdrawals', 'always'])
+        && (!('premiumDurationDays' in data) || (data.premiumDurationDays is number && data.premiumDurationDays >= 1 && data.premiumDurationDays <= 730))
+        && (!('withdrawalFeeMandatory' in data) || data.withdrawalFeeMandatory is bool)
+        && (!('maxWithdrawalUsd' in data) || (data.maxWithdrawalUsd is number && data.maxWithdrawalUsd >= 5 && data.maxWithdrawalUsd <= 100000))
+        && (!('dailyWithdrawalLimitUsd' in data) || (data.dailyWithdrawalLimitUsd is number && data.dailyWithdrawalLimitUsd >= 5 && data.dailyWithdrawalLimitUsd <= 500000))
+        && (!('referralCommissionUsd' in data) || (data.referralCommissionUsd is number && data.referralCommissionUsd >= 0 && data.referralCommissionUsd <= 500))
+        && (!('referralCommissionPercent' in data) || (data.referralCommissionPercent is number && data.referralCommissionPercent >= 0 && data.referralCommissionPercent <= 50))
+        && (!('maxUploadSizeMb' in data) || (data.maxUploadSizeMb is number && data.maxUploadSizeMb >= 1 && data.maxUploadSizeMb <= 100))
+        && (!('withdrawalProcessingTime' in data) || (data.withdrawalProcessingTime is string && data.withdrawalProcessingTime.size() <= 80))
+        && (!('marketplaceEnabled' in data) || data.marketplaceEnabled is bool)
+        && (!('videoCampaignsEnabled' in data) || data.videoCampaignsEnabled is bool)
+        && (!('defaultCurrency' in data) || isCurrency(data.defaultCurrency))
+        && (!('fxRates' in data) || data.fxRates is map)
+        && (!('websiteName' in data) || (data.websiteName is string && data.websiteName.size() <= 80))
+        && (!('primaryColor' in data) || (data.primaryColor is string && data.primaryColor.size() <= 30))
+        && (!('secondaryColor' in data) || (data.secondaryColor is string && data.secondaryColor.size() <= 30))
+        && (!('whatsappNumber' in data) || (data.whatsappNumber is string && data.whatsappNumber.size() <= 40))
+        && (!('maintenanceNotice' in data) || (data.maintenanceNotice is string && data.maintenanceNotice.size() <= 400))
+        && (!('footerNotice' in data) || (data.footerNotice is string && data.footerNotice.size() <= 300))
+        && (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 600))
+        && (!('faviconUrl' in data) || (data.faviconUrl is string && data.faviconUrl.size() <= 600))
+        && (!('heroBackgroundUrl' in data) || (data.heroBackgroundUrl is string && data.heroBackgroundUrl.size() <= 600))
+        && (!('dashboardWallpaperUrl' in data) || (data.dashboardWallpaperUrl is string && data.dashboardWallpaperUrl.size() <= 600))
+        && data.updatedBy is string && data.updatedBy.size() >= 3 && data.updatedBy.size() <= 160
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDeposit(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'userName', 'amountUsd', 'currency',
+          'paystackReference', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'userName', 'amountUsd', 'currency',
+          'paystackReference', 'status', 'verifiedBy', 'adminNote',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100
+        && data.amountUsd is number && data.amountUsd >= 1 && data.amountUsd <= 50000
+        && isCurrency(data.currency)
+        && data.paystackReference is string && data.paystackReference.size() >= 4 && data.paystackReference.size() <= 100
+        && data.status in ['pending', 'verified', 'rejected']
+        && (!('verifiedBy' in data) || (data.verifiedBy is string && data.verifiedBy.size() <= 160))
+        && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 300))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'targetRole', 'title', 'message',
+          'category', 'read', 'createdBy', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'targetRole', 'title', 'message',
+          'category', 'read', 'createdBy', 'createdAt'
+        ])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+        && data.userId is string && data.userId.size() <= 128
+        && data.targetRole in ['user', 'all', 'client', 'staff', 'admin']
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 120
+        && data.message is string && data.message.size() >= 2 && data.message.size() <= 500
+        && data.category in ['system', 'finance', 'task', 'support', 'security']
+        && data.read is bool
+        && data.createdBy is string && data.createdBy.size() >= 3 && data.createdBy.size() <= 160
+        && data.createdAt is timestamp;
+    }
+
+    // Connection Check
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // Platform Config & Super Admin Settings (public non-sensitive flags)
+    match /platformMeta/{docId} {
+      allow get: if isValidId(docId);
+      allow create, update: if isValidId(docId)
+        && incoming().updatedAt == request.time
+        && (
+          (docId == 'manualPaymentConfig' && isAdminOrAbove() && incoming().id == 'manualPaymentConfig' && incoming().updatedByUid == request.auth.uid) ||
+          (isSuperAdmin() && ((docId == 'settings' && isValidPlatformSettings(incoming())) || (docId != 'settings' && docId != 'manualPaymentConfig' && isValidPlatformConfig(incoming()))))
+        );
+    }
+
+    // Trusted Privileged Registry (Super Admin managed)
+    match /admins/{adminId} {
+      allow get: if isSuperAdmin() || isOwner(adminId);
+      allow list: if isSuperAdmin();
+      allow create: if isSuperAdmin() && isValidId(adminId) && isValidAdminRecord(incoming()) && incoming().uid == adminId && incoming().createdAt == request.time;
+      allow update: if isSuperAdmin() && isValidId(adminId) && isValidAdminRecord(incoming()) && incoming().uid == existing().uid && incoming().createdAt == existing().createdAt;
+      allow delete: if isSuperAdmin() && isValidId(adminId) && adminId != request.auth.uid;
+    }
+
+    // Role Invitations (Super Admin issues; verified recipient can read/claim only their own matching invite)
+    match /roleInvites/{inviteId} {
+      allow get: if isValidId(inviteId) && (isSuperAdmin() || (isVerifiedUser() && tokenEmailLower() != '' && existing().email.lower() == tokenEmailLower()));
+      allow list: if isSuperAdmin() || (isVerifiedUser() && tokenEmailLower() != '' && resource.data.email.lower() == tokenEmailLower());
+      allow create: if isSuperAdmin() && isValidId(inviteId) && isValidRoleInvite(incoming()) && incoming().id == inviteId && incoming().status == 'pending' && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(inviteId) && isValidRoleInvite(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (
+        (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'department', 'position', 'permissions', 'status', 'updatedAt'])) ||
+        (isVerifiedUser() && tokenEmailLower() != '' && existing().status == 'pending' && existing().email.lower() == tokenEmailLower() && incoming().status == 'claimed' && incoming().claimedByUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedByUid', 'updatedAt']))
+      );
+      allow delete: if isSuperAdmin() && isValidId(inviteId);
+    }
+
+    // Immutable Authentication & Role Recognition Logs
+    match /authLogs/{logId} {
+      allow get: if isSuperAdmin() && isValidId(logId);
+      allow list: if isSuperAdmin();
+      allow create: if isVerifiedUser() && isValidId(logId) && isValidAuthLog(incoming()) && incoming().id == logId && incoming().uid == request.auth.uid && ('email' in request.auth.token) && incoming().email == request.auth.token.email && incoming().createdAt == request.time;
+    }
+
+    // Central Account Registry (UID-keyed)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdminOrAbove() || (resource != null && isAssignedStaffForData(resource.data)));
+      allow list: if isAdminOrAbove() || isAssignedStaffForData(resource.data);
+
+      // Allow newly registered email/password owners to create their own strictly pending client profile
+      // immediately after createUserWithEmailAndPassword (so they appear in Admin Dashboard right away).
+      // All privileged role/invite creates and all updates remain strictly email-verified.
+      allow create: if isSignedIn()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidUser(incoming())
+        && incoming().uid == userId
+        && (
+          (incoming().role == 'client'
+            && tokenEmailLower() != ''
+            && (!('email' in incoming()) || incoming().email.lower() == tokenEmailLower())
+            && incoming().status == 'pending'
+            && (!('approvalStatus' in incoming()) || incoming().approvalStatus == 'pending')
+            && incoming().accountLifecycleStatus == 'pending_activation'
+            && (!('emailVerified' in incoming()) || incoming().emailVerified == isVerifiedUser())
+            && (!('activationPaid' in incoming()) || incoming().activationPaid == false)
+            && (!('outstandingFeeUsd' in incoming()) || incoming().outstandingFeeUsd == 0)
+            && (!('membershipStatus' in incoming()) || incoming().membershipStatus == 'pending')
+            && (!('permissions' in incoming()) || incoming().permissions.size() == 0)
+            && (!('phoneVerified' in incoming()) || incoming().phoneVerified == false)
+            && (!('phoneVerificationStatus' in incoming()) || incoming().phoneVerificationStatus == 'unverified')
+            && (!('onboardingComplete' in incoming()) || incoming().onboardingComplete == false)
+            && !incoming().keys().hasAny([
+              'approvedAt', 'approvedBy', 'activatedAt', 'activatedByUid',
+              'activatedByEmail', 'assignedReviewerUid', 'assignedReviewerName',
+              'assignedReviewerEmail', 'assignedAt', 'assignedBy',
+              'rejectedAt', 'rejectedBy', 'suspendedAt', 'suspendedBy',
+              'workplaceAccessGrantedAt', 'onboardingTriggerId', 'onboardingTriggeredAt'
+            ]))
+          ||
+          (isVerifiedUser()
+            && (
+              (incoming().role == 'super_admin' && tokenEmailLower() == 'tderiv35@gmail.com') ||
+              isMatchingInviteClaim(userId)
+            )
+            && incoming().role != 'client'
+            && incoming().status == 'active')
+        )
+        && incoming().tier == 'starter'
+        && incoming().walletBalance == 0
+        && incoming().pendingBalance == 0
+        && incoming().totalEarned == 0
+        && incoming().totalWithdrawn == 0
+        && incoming().videosWatchedToday == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1: Super Admin full account governance (ONLY Super Admin can suspend, reactivate suspended, assign reviewers, override decisions, or migrate legacy statuses)
+          (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'preferredName', 'handle', 'photoURL', 'gender', 'email',
+            'country', 'county', 'city', 'locationType', 'accountType', 'occupation',
+            'joinReason', 'preferredContact', 'businessName', 'businessCategory',
+            'businessLocation', 'businessWebsite', 'businessRegNumber',
+            'staffIdNumber', 'adminIdNumber', 'termsAccepted', 'privacyAccepted',
+            'termsAcceptedAt', 'privacyAcceptedAt', 'termsVersion', 'privacyVersion',
+            'accuracyConfirmed', 'accuracyConfirmedAt', 'onboardingStep', 'currency',
+            'role', 'department', 'position', 'permissions', 'status',
+            'tier', 'walletBalance', 'pendingBalance', 'totalEarned',
+            'totalWithdrawn', 'onboardingComplete', 'lastInviteId',
+            'clientId', 'approvalStatus', 'statusReason', 'restrictions',
+            'membershipStatus', 'membershipStartedAt', 'membershipExpiresAt',
+            'registrationMethod', 'phoneVerified', 'outstandingFeeUsd',
+            'activationPaid', 'reviewNotes', 'internalReviewNotes', 'contactPhone',
+            'registrationReference', 'registrationSubmittedAt', 'emailVerifiedAt',
+            'resubmittedAt', 'approvedAt', 'approvedBy',
+            'rejectedAt', 'rejectedBy', 'rejectionReason',
+            'suspendedAt', 'suspendedBy', 'suspensionReason',
+            'correctionRequest', 'registrationHistory', 'referralCodeUsed',
+            'workplaceWelcomeSeen', 'workplaceWelcomeSeenAt', 'workplaceAccessGrantedAt',
+            'activatedAt', 'activatedByUid', 'activatedByEmail', 'accountLifecycleStatus',
+            'assignedReviewerUid', 'assignedReviewerName', 'assignedReviewerEmail',
+            'assignedAt', 'assignedBy',
+            'postActivationReviewStatus', 'postActivationReviewNote',
+            'postActivationReviewedAt', 'postActivationReviewedBy',
+            'phoneVerificationStatus', 'supportingDocsStatus',
+            'missingInfoRequest', 'policyAcceptancesVerifiedAt', 'recoveryMigratedAt',
+            'onboardingTriggerId', 'onboardingTriggeredAt',
+            'welcomePopupSeen', 'welcomePopupSeenAt',
+            'tutorialStarted', 'tutorialCompleted', 'tutorialCompletedAt',
+            'currentTutorialStep', 'lastTutorialUpdate',
+            'lastActivityAt', 'lastLoginAt', 'updatedAt'
+          ])) ||
+          // Tier 1B: Admin manual review, activation & post-activation review (cannot suspend, reactivate suspended, assign reviewers, override final decisions, or touch super_admins)
+          (isAdminOrAbove()
+            && !isSuperAdmin()
+            && existing().role == 'client'
+            && incoming().role == existing().role
+            && existing().status != 'suspended'
+            && existing().status != 'disabled'
+            && (!('accountLifecycleStatus' in existing()) || !(existing().accountLifecycleStatus in ['suspended', 'SUSPENDED']))
+            && incoming().status in ['pending', 'active']
+            && (!('accountLifecycleStatus' in incoming()) || incoming().accountLifecycleStatus in [
+              'pending_activation', 'under_review', 'information_required', 'active', 'rejected', 'REJECTED',
+              'ACTIVE_REVIEW_PENDING', 'ACTIVE_VERIFIED', 'CORRECTION_REQUIRED', 'PENDING_EMAIL'
+            ])
+            && (
+              !('accountLifecycleStatus' in incoming().diff(existing()).affectedKeys()) ||
+              !('accountLifecycleStatus' in existing()) ||
+              existing().accountLifecycleStatus in [
+                'pending_activation', 'under_review', 'information_required',
+                'PENDING_EMAIL', 'ACTIVATION_READY', 'PENDING_ADMIN_APPROVAL',
+                'PENDING_EMAIL_VERIFICATION', 'CORRECTION_REQUIRED'
+              ] ||
+              (existing().accountLifecycleStatus in ['active', 'ACTIVE', 'ACTIVE_REVIEW_PENDING'] &&
+                incoming().accountLifecycleStatus in ['ACTIVE_VERIFIED', 'CORRECTION_REQUIRED'])
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'statusReason', 'approvalStatus', 'reviewNotes', 'internalReviewNotes',
+              'approvedAt', 'approvedBy', 'rejectedAt', 'rejectedBy', 'rejectionReason',
+              'correctionRequest', 'registrationHistory', 'workplaceAccessGrantedAt',
+              'activatedAt', 'activatedByUid', 'activatedByEmail', 'accountLifecycleStatus',
+              'onboardingTriggerId', 'onboardingTriggeredAt', 'welcomePopupSeen',
+              'postActivationReviewStatus', 'postActivationReviewNote',
+              'postActivationReviewedAt', 'postActivationReviewedBy',
+              'phoneVerified', 'phoneVerificationStatus', 'supportingDocsStatus',
+              'missingInfoRequest', 'tier', 'walletBalance', 'pendingBalance',
+              'totalEarned', 'totalWithdrawn', 'updatedAt'
+            ])) ||
+          // Tier 1C-Notes: Assigned Staff can save review/internal notes & history on assigned non-suspended clients (even if already active/rejected or legacy lifecycle)
+          (isAssignedStaffForData(existing())
+            && incoming().role == 'client'
+            && existing().status != 'suspended'
+            && existing().status != 'disabled'
+            && (!('accountLifecycleStatus' in existing()) || !(existing().accountLifecycleStatus in ['suspended', 'SUSPENDED']))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'reviewNotes', 'internalReviewNotes', 'registrationHistory', 'updatedAt'
+            ])) ||
+          // Tier 1C: Assigned Staff manual review & activation (strictly assigned clients OR activate_any_client permission; never suspend/reactivate/assign/override)
+          (isAssignedStaffForData(existing())
+            && incoming().role == 'client'
+            && existing().status != 'suspended'
+            && existing().status != 'disabled'
+            && (!('accountLifecycleStatus' in existing()) || !(existing().accountLifecycleStatus in ['suspended', 'SUSPENDED', 'active', 'ACTIVE', 'ACTIVE_VERIFIED', 'ACTIVE_REVIEW_PENDING', 'rejected', 'REJECTED']))
+            && incoming().status in ['pending', 'active']
+            && (!('accountLifecycleStatus' in incoming()) || incoming().accountLifecycleStatus in ['pending_activation', 'under_review', 'information_required', 'active', 'rejected'])
+            && (
+              !('accountLifecycleStatus' in incoming()) ||
+              incoming().accountLifecycleStatus != 'active' ||
+              (incoming().status == 'active' && incoming().approvalStatus == 'approved' && incoming().activatedByUid == request.auth.uid)
+            )
+            && (
+              !('accountLifecycleStatus' in incoming()) ||
+              incoming().accountLifecycleStatus != 'rejected' ||
+              (incoming().approvalStatus == 'rejected' && ('rejectionReason' in incoming()) && incoming().rejectionReason.size() >= 4)
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'statusReason', 'approvalStatus', 'reviewNotes', 'internalReviewNotes',
+              'approvedAt', 'approvedBy', 'activatedAt', 'activatedByUid', 'activatedByEmail',
+              'rejectedAt', 'rejectedBy', 'rejectionReason', 'missingInfoRequest',
+              'correctionRequest', 'registrationHistory', 'workplaceAccessGrantedAt',
+              'onboardingTriggerId', 'onboardingTriggeredAt', 'welcomePopupSeen',
+              'accountLifecycleStatus', 'updatedAt'
+            ])) ||
+          // Tier 2A: Self profile, onboarding progress & login timestamp update (cannot alter role/status/approvalStatus/accountLifecycleStatus/permissions/reviewer/onboardingTriggerId or overwrite existing referralCodeUsed)
+          (isOwner(userId)
+            && (!('emailVerified' in incoming().diff(existing()).affectedKeys()) || incoming().emailVerified == request.auth.token.email_verified)
+            && (
+              !('referralCodeUsed' in incoming().diff(existing()).affectedKeys()) ||
+              !('referralCodeUsed' in existing()) ||
+              existing().referralCodeUsed == ''
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'preferredName', 'handle', 'photoURL', 'gender',
+              'country', 'county', 'city', 'locationType', 'accountType', 'occupation',
+              'joinReason', 'preferredContact', 'contactPhone', 'businessName', 'businessCategory',
+              'businessLocation', 'businessWebsite', 'businessRegNumber',
+              'staffIdNumber', 'adminIdNumber', 'termsAccepted', 'privacyAccepted',
+              'termsAcceptedAt', 'privacyAcceptedAt', 'termsVersion', 'privacyVersion', 'policyAcceptancesVerifiedAt',
+              'accuracyConfirmed', 'accuracyConfirmedAt', 'onboardingStep',
+              'currency', 'email', 'emailVerified', 'onboardingComplete',
+              'registrationReference', 'registrationSubmittedAt', 'emailVerifiedAt',
+              'referralCodeUsed', 'registrationHistory',
+              'workplaceWelcomeSeen', 'workplaceWelcomeSeenAt',
+              'welcomePopupSeen', 'welcomePopupSeenAt',
+              'tutorialStarted', 'tutorialCompleted', 'tutorialCompletedAt',
+              'currentTutorialStep', 'lastTutorialUpdate',
+              'lastLoginAt', 'updatedAt'
+            ])) ||
+          // Tier 2A-Reg: Client initial registration submission or resubmission of requested info (ALWAYS pending_activation, NEVER self-activates or overwrites existing referralCodeUsed!)
+          (isOwner(userId)
+            && existing().role == 'client'
+            && existing().status in ['pending', 'active']
+            && (!('accountLifecycleStatus' in existing()) || !(existing().accountLifecycleStatus in ['suspended', 'SUSPENDED', 'rejected', 'REJECTED']))
+            && incoming().status == existing().status
+            && incoming().approvalStatus == 'pending'
+            && incoming().accountLifecycleStatus == 'pending_activation'
+            && (!('emailVerified' in incoming().diff(existing()).affectedKeys()) || incoming().emailVerified == request.auth.token.email_verified)
+            && (
+              !('referralCodeUsed' in incoming().diff(existing()).affectedKeys()) ||
+              !('referralCodeUsed' in existing()) ||
+              existing().referralCodeUsed == ''
+            )
+            && (
+              ((!('onboardingComplete' in existing()) || existing().onboardingComplete == false) && incoming().onboardingComplete == true) ||
+              ('approvalStatus' in existing() && existing().approvalStatus == 'changes_requested') ||
+              ('missingInfoRequest' in existing() && existing().missingInfoRequest != null)
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'preferredName', 'handle', 'photoURL', 'gender',
+              'country', 'county', 'city', 'locationType', 'accountType', 'occupation',
+              'joinReason', 'preferredContact', 'contactPhone', 'businessName', 'businessCategory',
+              'businessLocation', 'businessWebsite', 'businessRegNumber',
+              'termsAccepted', 'privacyAccepted', 'termsAcceptedAt', 'privacyAcceptedAt',
+              'termsVersion', 'privacyVersion', 'accuracyConfirmed', 'accuracyConfirmedAt',
+              'onboardingStep', 'onboardingComplete', 'currency', 'email', 'emailVerified',
+              'approvalStatus', 'accountLifecycleStatus', 'registrationReference', 'registrationSubmittedAt',
+              'emailVerifiedAt', 'resubmittedAt', 'correctionRequest',
+              'referralCodeUsed', 'registrationHistory', 'policyAcceptancesVerifiedAt', 'updatedAt'
+            ])) ||
+          // Tier 2A-Invite: Atomic verified claim of pending role invite
+          (isOwner(userId)
+            && isMatchingInviteClaim(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'role', 'department', 'position', 'permissions', 'lastInviteId',
+              'emailVerified', 'lastLoginAt', 'updatedAt'
+            ])) ||
+          // Tier 2B: Self video reward claim (strictly bounded delta)
+          (isOwner(userId)
+            && existing().status == 'active'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'walletBalance', 'totalEarned', 'videosWatchedToday', 'lastWatchDate', 'updatedAt'
+            ])
+            && incoming().walletBalance > existing().walletBalance
+            && (incoming().walletBalance - existing().walletBalance) <= 15
+            && incoming().totalEarned > existing().totalEarned
+            && (incoming().totalEarned - existing().totalEarned) == (incoming().walletBalance - existing().walletBalance)
+            && incoming().videosWatchedToday <= 35) ||
+          // Tier 2C: Self withdrawal hold (conservation of funds)
+          (isOwner(userId)
+            && existing().status == 'active'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'walletBalance', 'pendingBalance', 'updatedAt'
+            ])
+            && incoming().walletBalance < existing().walletBalance
+            && incoming().walletBalance >= 0
+            && (existing().walletBalance - incoming().walletBalance) == (incoming().pendingBalance - existing().pendingBalance))
+        );
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (
+          isOwner(userId) ||
+          isSuperAdmin() ||
+          isAdminOrAbove() ||
+          (exists(/databases/$(database)/documents/users/$(userId)) && isAssignedStaffForData(get(/databases/$(database)/documents/users/$(userId)).data))
+        );
+        allow create: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(docId)
+          && ((isOwner(userId) && tokenEmailLower() != '' && incoming().email.lower() == tokenEmailLower()) || isSuperAdmin())
+          && isValidPrivateProfile(incoming())
+          && incoming().uid == userId
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(docId)
+          && (isOwner(userId) || isSuperAdmin())
+          && isValidPrivateProfile(incoming())
+          && incoming().uid == userId
+          && incoming().updatedAt == request.time;
+      }
+    }
+
+    // Video Campaigns (Public read for active catalog; Staff/Admin managed)
+    match /videoTasks/{taskId} {
+      allow get: if isValidId(taskId) && (existing().active == true || isSignedIn());
+      allow list: if resource.data.active == true || isSignedIn();
+      allow create: if isStaffOrAbove() && isValidId(taskId) && isValidVideoTask(incoming()) && incoming().id == taskId && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isStaffOrAbove() && isValidId(taskId) && isValidVideoTask(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'brand', 'category', 'durationSeconds', 'rewardUsd', 'thumbnailUrl', 'description', 'active', 'minTier', 'videoUrl', 'sourceType', 'transcript', 'instructions', 'participationRequirements', 'completionConditions', 'allowedPlaybackSpeed', 'minWatchPercent', 'questionsRequired', 'gracePeriodSeconds', 'verificationIntervalSeconds', 'requireManualReview', 'updatedAt']);
+      allow delete: if isAdminOrAbove() && isValidId(taskId);
+    }
+
+    // Video Completions
+    match /videoCompletions/{completionId} {
+      allow get: if isValidId(completionId) && isSignedIn() && (existing().userId == request.auth.uid || isAdminOrAbove());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdminOrAbove());
+      allow create: if isVerifiedUser()
+        && isValidId(completionId)
+        && isValidVideoCompletion(incoming())
+        && incoming().id == completionId
+        && incoming().userId == request.auth.uid
+        && completionId == (request.auth.uid + '_' + incoming().taskId + '_' + incoming().watchDate)
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/videoTasks/$(incoming().taskId));
+    }
+
+    // Immutable Wallet Ledger
+    match /walletTransactions/{txId} {
+      allow get: if isValidId(txId) && isSignedIn() && (existing().userId == request.auth.uid || isAdminOrAbove());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdminOrAbove());
+      allow create: if isVerifiedUser()
+        && isValidId(txId)
+        && isValidTransaction(incoming())
+        && incoming().id == txId
+        && incoming().createdAt == request.time
+        && (
+          isAdminOrAbove() ||
+          (incoming().userId == request.auth.uid && incoming().type in ['reward', 'withdrawal']) ||
+          (incoming().userId == request.auth.uid
+            && incoming().type == 'activation'
+            && incoming().direction == 'debit'
+            && incoming().status == 'completed'
+            && incoming().reference.matches('^[a-zA-Z0-9_\\-]{6,100}$')
+            && txId == ('wtx_act_' + incoming().reference)
+            && getAfter(/databases/$(database)/documents/membershipPayments/$(txId.replace('^wtx_act_', 'mpay_'))).data.userId == request.auth.uid
+            && getAfter(/databases/$(database)/documents/membershipPayments/$(txId.replace('^wtx_act_', 'mpay_'))).data.status == 'verified'
+            && getAfter(/databases/$(database)/documents/membershipPayments/$(txId.replace('^wtx_act_', 'mpay_'))).data.receiptHash.matches('^[a-f0-9]{64}$'))
+        );
+    }
+
+    // Withdrawals
+    match /withdrawals/{withdrawalId} {
+      allow get: if isValidId(withdrawalId) && isSignedIn() && (existing().userId == request.auth.uid || isStaffOrAbove());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isStaffOrAbove());
+      allow create: if isVerifiedUser()
+        && isValidId(withdrawalId)
+        && isValidWithdrawal(incoming())
+        && incoming().id == withdrawalId
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'pending'
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
+        && (
+          (('phoneVerified' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.phoneVerified == true)
+          || (('phoneVerificationStatus' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.phoneVerificationStatus == 'verified')
+        )
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdminOrAbove()
+        && isValidId(withdrawalId)
+        && isValidWithdrawal(incoming())
+        && incoming().userId == existing().userId
+        && incoming().amountUsd == existing().amountUsd
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().status in ['pending', 'under_review', 'approved', 'processing']
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'payoutReference', 'feeUsd', 'netPayableUsd', 'fxRate', 'provider', 'paidAt', 'adminNote', 'processedBy', 'updatedAt']);
+    }
+
+    // Subscription Payments (Paystack)
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && isSignedIn() && (existing().userId == request.auth.uid || isAdminOrAbove());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdminOrAbove());
+      allow create: if isVerifiedUser()
+        && isValidId(paymentId)
+        && isValidPayment(incoming())
+        && incoming().id == paymentId
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdminOrAbove()
+        && isValidId(paymentId)
+        && isValidPayment(incoming())
+        && incoming().userId == existing().userId
+        && incoming().planTier == existing().planTier
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().status == 'pending'
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']);
+    }
+
+    // Public Reviews (Moderation gated)
+    match /reviews/{reviewId} {
+      allow get: if isValidId(reviewId) && (existing().status == 'published' || (isSignedIn() && existing().userId == request.auth.uid) || isStaffOrAbove());
+      allow list: if resource.data.status == 'published' || (isSignedIn() && resource.data.userId == request.auth.uid) || isStaffOrAbove();
+      allow create: if isVerifiedUser()
+        && isValidId(reviewId)
+        && isValidReview(incoming())
+        && incoming().id == reviewId
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(reviewId)
+        && isValidReview(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isStaffOrAbove() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminResponse', 'moderationReason', 'moderatedBy', 'featuredOnHomepage', 'updatedAt'])) ||
+          (isOwner(existing().userId) && existing().status == 'pending' && incoming().status == 'pending' && incoming().diff(existing()).affectedKeys().hasOnly(['rating', 'title', 'body', 'updatedAt']))
+        );
+      allow delete: if isAdminOrAbove() && isValidId(reviewId);
+    }
+
+    // Complaints & Support Tickets (internal notes live strictly in private /clientNotes, never here)
+    match /tickets/{ticketId} {
+      allow get: if isValidId(ticketId) && isSignedIn() && (existing().userId == request.auth.uid || isStaffOrAbove());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isStaffOrAbove());
+      allow create: if isVerifiedUser()
+        && isValidId(ticketId)
+        && isValidTicket(incoming())
+        && incoming().id == ticketId
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isStaffOrAbove()
+        && isValidId(ticketId)
+        && isValidTicket(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'priority', 'adminReply', 'resolvedBy', 'assignedToUid', 'assignedToName', 'assignedDepartment', 'escalated', 'updatedAt']);
+    }
+
+    // Client Wallet Deposits (never self-credited; requires verified Paystack/Finance review)
+    match /deposits/{depositId} {
+      allow get: if isValidId(depositId) && isSignedIn() && (existing().userId == request.auth.uid || isAdminOrAbove());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdminOrAbove());
+      allow create: if isVerifiedUser()
+        && isValidId(depositId)
+        && isValidDeposit(incoming())
+        && incoming().id == depositId
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdminOrAbove()
+        && isValidId(depositId)
+        && isValidDeposit(incoming())
+        && incoming().userId == existing().userId
+        && incoming().amountUsd == existing().amountUsd
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().status == 'pending'
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'verifiedBy', 'adminNote', 'updatedAt']);
+    }
+
+    // User & Role-Scoped Notifications
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isSignedIn() && (
+        isSuperAdmin() ||
+        existing().userId == request.auth.uid ||
+        existing().targetRole == 'all' ||
+        (userExists() && existing().targetRole == userDoc().role)
+      );
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        resource.data.userId == request.auth.uid ||
+        resource.data.targetRole == 'all' ||
+        (userExists() && resource.data.targetRole == userDoc().role)
+      );
+      allow create: if isValidId(notificationId)
+        && isValidNotification(incoming())
+        && incoming().id == notificationId
+        && incoming().createdAt == request.time
+        && (
+          isAdminOrAbove() ||
+          (isStaffOrAbove() && incoming().targetRole == 'user' && incoming().category in ['system', 'security']) ||
+          (
+            isVerifiedUser()
+            && incoming().userId == request.auth.uid
+            && incoming().targetRole == 'admin'
+            && incoming().category == 'system'
+            && incoming().read == false
+            && notificationId.matches('^ntf_reg_' + request.auth.uid + '_(submitted|verified|resubmitted)$')
+          ) ||
+          (
+            isVerifiedUser()
+            && notificationId == ('ntf_ref_' + request.auth.uid)
+            && incoming().targetRole == 'user'
+            && incoming().category == 'system'
+            && incoming().read == false
+            && existsAfter(/databases/$(database)/documents/clientReferrals/$(request.auth.uid))
+            && incoming().userId == getAfter(/databases/$(database)/documents/clientReferrals/$(request.auth.uid)).data.referrerUid
+          )
+        );
+      allow update: if isVerifiedUser()
+        && isValidId(notificationId)
+        && isValidNotification(incoming())
+        && (isSuperAdmin() || (existing().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['read'])));
+      allow delete: if isSuperAdmin() && isValidId(notificationId);
+    }
+
+    // Immutable Privileged Audit Logs
+    match /auditLogs/{logId} {
+      allow get: if isAdminOrAbove() && isValidId(logId);
+      allow list: if isAdminOrAbove();
+      allow create: if isStaffOrAbove()
+        && isValidId(logId)
+        && isValidAuditLog(incoming())
+        && incoming().id == logId
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+    }
+
+    // Unique Username Reservation Registry (single-doc get only; prevents enumeration)
+    match /usernames/{username} {
+      allow get: if isSignedIn() && username.size() >= 2 && username.size() <= 40 && username.matches('^[a-z0-9._\\-]+$');
+      allow create: if isVerifiedUser()
+        && username.size() >= 2 && username.size() <= 40 && username.matches('^[a-z0-9._\\-]+$')
+        && incoming().keys().hasAll(['username', 'uid', 'createdAt'])
+        && incoming().keys().hasOnly(['username', 'uid', 'createdAt'])
+        && incoming().username == username
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow delete: if isVerifiedUser() && resource != null && existing().uid == request.auth.uid;
+    }
+
+    // Hybrid Multi-Mailbox Gmail Registry (never stores OAuth tokens or client secrets)
+    function isValidMailbox(data) {
+      return data.keys().hasAll([
+          'id', 'email', 'displayName', 'department', 'accountType',
+          'connectionStatus', 'oauthStatus', 'isPrimary', 'isDefaultSender',
+          'disabled', 'allowAutomatedUse', 'assignedAdmins', 'assignedStaff',
+          'permissionsByUid', 'signature', 'errorStatus', 'unreadCount',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'email', 'displayName', 'department', 'description', 'accountType',
+          'connectionStatus', 'oauthStatus', 'isPrimary', 'isDefaultSender',
+          'disabled', 'allowAutomatedUse', 'assignedAdmins', 'assignedStaff',
+          'permissionsByUid', 'signature', 'lastSyncAt', 'lastHistoryId',
+          'lastConnectedAt', 'errorStatus', 'unreadCount', 'createdBy',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.department is string && data.department.size() >= 1 && data.department.size() <= 80
+        && (!('description' in data) || (data.description is string && data.description.size() <= 300))
+        && data.accountType in ['central', 'departmental']
+        && data.connectionStatus in ['connected', 'disconnected', 'error', 'disabled']
+        && data.oauthStatus in ['authorized', 'needs_reauth', 'revoked', 'pending']
+        && data.isPrimary is bool
+        && data.isDefaultSender is bool
+        && data.disabled is bool
+        && data.allowAutomatedUse is bool
+        && data.assignedAdmins is list && data.assignedAdmins.size() <= 100
+        && data.assignedStaff is list && data.assignedStaff.size() <= 200
+        && data.permissionsByUid is map
+        && data.signature is string && data.signature.size() <= 1500
+        && (!('lastSyncAt' in data) || (data.lastSyncAt is string && data.lastSyncAt.size() <= 40))
+        && (!('lastHistoryId' in data) || (data.lastHistoryId is string && data.lastHistoryId.size() <= 60))
+        && (!('lastConnectedAt' in data) || (data.lastConnectedAt is string && data.lastConnectedAt.size() <= 40))
+        && data.errorStatus is string && data.errorStatus.size() <= 400
+        && data.unreadCount is number && data.unreadCount >= 0 && data.unreadCount <= 1000000
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 160
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isAssignedToMailbox(mData) {
+      return isStaffOrAbove() && (
+        request.auth.uid in mData.assignedAdmins ||
+        request.auth.uid in mData.assignedStaff
+      );
+    }
+
+    match /mailboxes/{mailboxId} {
+      allow get: if isValidId(mailboxId) && (isSuperAdmin() || isAssignedToMailbox(existing()));
+      allow list: if isSuperAdmin() || (isStaffOrAbove() && (
+        request.auth.uid in resource.data.assignedAdmins ||
+        request.auth.uid in resource.data.assignedStaff
+      ));
+      allow create: if isSuperAdmin()
+        && isValidId(mailboxId)
+        && isValidMailbox(incoming())
+        && incoming().id == mailboxId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(mailboxId)
+        && isValidMailbox(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (isAssignedToMailbox(existing()) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'lastSyncAt', 'lastHistoryId', 'unreadCount', 'lastConnectedAt',
+            'connectionStatus', 'errorStatus', 'updatedAt'
+          ]))
+        );
+      allow delete: if isSuperAdmin() && isValidId(mailboxId);
+    }
+
+    // Approved Organizational Email Templates
+    function isValidEmailTemplate(data) {
+      return data.keys().hasAll(['id', 'name', 'department', 'category', 'subject', 'body', 'approved', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'department', 'category', 'subject', 'body', 'approved', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.department is string && data.department.size() >= 1 && data.department.size() <= 80
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 180
+        && data.body is string && data.body.size() >= 2 && data.body.size() <= 4000
+        && data.approved is bool
+        && data.createdBy is string && data.createdBy.size() >= 3 && data.createdBy.size() <= 160
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /emailTemplates/{templateId} {
+      allow get: if isValidId(templateId) && isStaffOrAbove();
+      allow list: if isStaffOrAbove();
+      allow create: if isAdminOrAbove() && isValidId(templateId) && isValidEmailTemplate(incoming()) && incoming().id == templateId && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdminOrAbove() && isValidId(templateId) && isValidEmailTemplate(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isAdminOrAbove() && isValidId(templateId);
+    }
+
+    // Departmental Email Routing Rules (Super Admin managed)
+    function isValidEmailRoutingRule(data) {
+      return data.keys().hasAll(['id', 'name', 'category', 'keywords', 'targetMailboxId', 'targetMailboxEmail', 'active', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'category', 'keywords', 'targetMailboxId', 'targetMailboxEmail', 'active', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.keywords is string && data.keywords.size() <= 300
+        && data.targetMailboxId is string && data.targetMailboxId.size() >= 1 && data.targetMailboxId.size() <= 128
+        && data.targetMailboxEmail is string && data.targetMailboxEmail.size() >= 3 && data.targetMailboxEmail.size() <= 160
+        && data.active is bool
+        && data.createdBy is string && data.createdBy.size() >= 3 && data.createdBy.size() <= 160
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /emailRoutingRules/{ruleId} {
+      allow get: if isValidId(ruleId) && isStaffOrAbove();
+      allow list: if isStaffOrAbove();
+      allow create: if isSuperAdmin() && isValidId(ruleId) && isValidEmailRoutingRule(incoming()) && incoming().id == ruleId && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isSuperAdmin() && isValidId(ruleId) && isValidEmailRoutingRule(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(ruleId);
+    }
+
+    // Conversation Assignment Metadata (no private message bodies)
+    function isValidEmailConversationMeta(data) {
+      return data.keys().hasAll(['id', 'mailboxId', 'threadId', 'subject', 'assignedToUid', 'assignedToEmail', 'status', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'mailboxId', 'threadId', 'subject', 'assignedToUid', 'assignedToEmail', 'status', 'updatedBy', 'updatedAt'])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 180
+        && data.mailboxId is string && data.mailboxId.size() >= 1 && data.mailboxId.size() <= 128
+        && data.threadId is string && data.threadId.size() >= 1 && data.threadId.size() <= 128
+        && data.subject is string && data.subject.size() <= 200
+        && data.assignedToUid is string && data.assignedToUid.size() <= 128
+        && data.assignedToEmail is string && data.assignedToEmail.size() <= 160
+        && data.status in ['open', 'in_progress', 'resolved']
+        && data.updatedBy is string && data.updatedBy.size() >= 3 && data.updatedBy.size() <= 160
+        && data.updatedAt is timestamp;
+    }
+
+    match /emailConversations/{convId} {
+      allow get: if isValidId(convId) && (isAdminOrAbove() || (isStaffOrAbove() && existing().assignedToUid == request.auth.uid));
+      allow list: if isAdminOrAbove() || (isStaffOrAbove() && resource.data.assignedToUid == request.auth.uid);
+      allow create: if isAdminOrAbove() && isValidId(convId) && isValidEmailConversationMeta(incoming()) && incoming().id == convId && incoming().updatedAt == request.time;
+      allow update: if isValidId(convId) && isValidEmailConversationMeta(incoming()) && incoming().id == existing().id && incoming().updatedAt == request.time && (
+        isAdminOrAbove() ||
+        (isStaffOrAbove() && existing().assignedToUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedBy', 'updatedAt']))
+      );
+      allow delete: if isSuperAdmin() && isValidId(convId);
+    }
+
+    // Append-Only Email Operational Audit Logs (metadata only; never stores email bodies or attachments)
+    function isValidEmailAuditLog(data) {
+      return data.keys().hasAll([
+          'id', 'actorUid', 'actorEmail', 'mailboxId', 'mailboxEmail',
+          'action', 'recipient', 'subject', 'gmailMessageId', 'result',
+          'errorMessage', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'actorUid', 'actorEmail', 'mailboxId', 'mailboxEmail',
+          'action', 'recipient', 'subject', 'gmailMessageId', 'result',
+          'errorMessage', 'createdAt'
+        ])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
+        && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 160
+        && data.mailboxId is string && data.mailboxId.size() <= 128
+        && data.mailboxEmail is string && data.mailboxEmail.size() <= 160
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 80
+        && data.recipient is string && data.recipient.size() <= 200
+        && data.subject is string && data.subject.size() <= 200
+        && data.gmailMessageId is string && data.gmailMessageId.size() <= 128
+        && data.result in ['success', 'failed', 'denied']
+        && data.errorMessage is string && data.errorMessage.size() <= 400
+        && data.createdAt is timestamp;
+    }
+
+    match /emailAuditLogs/{logId} {
+      allow get: if isAdminOrAbove() && isValidId(logId);
+      allow list: if isAdminOrAbove();
+      allow create: if isStaffOrAbove()
+        && isValidId(logId)
+        && isValidEmailAuditLog(incoming())
+        && incoming().id == logId
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+    }
+
+    // Private Internal Client Notes (NEVER readable or writable by clients)
+    function isValidClientNote(data) {
+      return data.keys().hasAll(['id', 'clientUid', 'category', 'content', 'authorUid', 'authorEmail', 'createdAt'])
+        && data.keys().hasOnly(['id', 'clientUid', 'category', 'content', 'relatedRecordId', 'authorUid', 'authorEmail', 'createdAt'])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+        && data.clientUid is string && data.clientUid.size() >= 1 && data.clientUid.size() <= 128
+        && data.category in ['review', 'support', 'verification', 'finance', 'general', 'follow_up']
+        && data.content is string && data.content.size() >= 2 && data.content.size() <= 1000
+        && (!('relatedRecordId' in data) || (data.relatedRecordId is string && data.relatedRecordId.size() <= 128))
+        && data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128
+        && data.authorEmail is string && data.authorEmail.size() >= 3 && data.authorEmail.size() <= 160
+        && data.createdAt is timestamp;
+    }
+
+    match /clientNotes/{noteId} {
+      allow get: if isValidId(noteId) && (
+        isAdminOrAbove() ||
+        (exists(/databases/$(database)/documents/users/$(existing().clientUid)) &&
+          isAssignedStaffForData(get(/databases/$(database)/documents/users/$(existing().clientUid)).data))
+      );
+      allow list: if isAdminOrAbove();
+      allow create: if isValidId(noteId)
+        && isValidClientNote(incoming())
+        && incoming().id == noteId
+        && incoming().authorUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && (
+          isAdminOrAbove() ||
+          (exists(/databases/$(database)/documents/users/$(incoming().clientUid)) &&
+            isAssignedStaffForData(get(/databases/$(database)/documents/users/$(incoming().clientUid)).data))
+        );
+    }
+
+    // Marketplace Assignments (Public read for published/open catalog; Admin/Staff managed)
+    match /assignments/{assignmentId} {
+      allow get: if isValidId(assignmentId) && (existing().status == 'open' || (isSignedIn() && (isStaffOrAbove() || existing().assignedToUid == request.auth.uid)));
+      allow list: if resource.data.status == 'open' || (isSignedIn() && (isStaffOrAbove() || resource.data.assignedToUid == request.auth.uid));
+      allow create: if isAdminOrAbove() && isValidId(assignmentId) && incoming().id == assignmentId && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isStaffOrAbove() && isValidId(assignmentId) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(assignmentId);
+    }
+
+    // Assignment Submissions (90-minute review queue; duplicate-safe reward crediting)
+    match /assignmentSubmissions/{submissionId} {
+      allow get: if isValidId(submissionId) && isSignedIn() && (isStaffOrAbove() || existing().clientUid == request.auth.uid);
+      allow list: if isSignedIn() && (isStaffOrAbove() || resource.data.clientUid == request.auth.uid);
+      allow create: if isVerifiedUser() && isValidId(submissionId) && incoming().id == submissionId && incoming().clientUid == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isStaffOrAbove() && isValidId(submissionId) && incoming().id == existing().id && incoming().clientUid == existing().clientUid && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(submissionId);
+    }
+
+    // Video Assessments (Public read for active catalog; Staff/Admin managed)
+    match /videoAssessments/{assessmentId} {
+      allow get: if isValidId(assessmentId) && (existing().status == 'active' || (isSignedIn() && isStaffOrAbove()));
+      allow list: if resource.data.status == 'active' || (isSignedIn() && isStaffOrAbove());
+      allow create: if isAdminOrAbove() && isValidId(assessmentId) && incoming().id == assessmentId && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isStaffOrAbove() && isValidId(assessmentId) && incoming().id == existing().id && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(assessmentId);
+    }
+
+    // Video Assessment Review Queue (5-Gate verification & evidence)
+    match /videoAssessmentReviews/{reviewId} {
+      allow get: if isValidId(reviewId) && isSignedIn() && (isStaffOrAbove() || existing().clientUid == request.auth.uid);
+      allow list: if isSignedIn() && (isStaffOrAbove() || resource.data.clientUid == request.auth.uid);
+      allow create: if isVerifiedUser() && isValidId(reviewId) && incoming().id == reviewId && incoming().clientUid == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isStaffOrAbove() && isValidId(reviewId) && incoming().id == existing().id && incoming().clientUid == existing().clientUid && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(reviewId);
+    }
+
+    // Referrals & Duplicate-Safe Commissions
+    match /referrals/{referralId} {
+      allow get: if isValidId(referralId) && isSignedIn() && (isAdminOrAbove() || existing().referrerUid == request.auth.uid || existing().referredUid == request.auth.uid);
+      allow list: if isAdminOrAbove() || (isSignedIn() && resource.data.referrerUid == request.auth.uid);
+      allow create: if isAdminOrAbove() && isValidId(referralId) && incoming().id == referralId && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdminOrAbove() && isValidId(referralId) && incoming().id == existing().id && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(referralId);
+    }
+
+    // Client Complaints (internal notes remain strictly in /clientNotes)
+    match /complaints/{complaintId} {
+      allow get: if isValidId(complaintId) && isSignedIn() && (isStaffOrAbove() || existing().clientUid == request.auth.uid);
+      allow list: if isSignedIn() && (isStaffOrAbove() || resource.data.clientUid == request.auth.uid);
+      allow create: if isVerifiedUser() && isValidId(complaintId) && incoming().id == complaintId && (incoming().clientUid == request.auth.uid || isAdminOrAbove()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isStaffOrAbove() && isValidId(complaintId) && incoming().id == existing().id && incoming().clientUid == existing().clientUid && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(complaintId);
+    }
+
+    // TASKPAY CONNECT (strictly participant-scoped conversations; Super Admin oversight)
+    match /conversations/{conversationId} {
+      allow get: if isValidId(conversationId) && isSignedIn() && (isSuperAdmin() || request.auth.uid in existing().participants || existing().assignedToUid == request.auth.uid);
+      allow list: if isSignedIn() && (isSuperAdmin() || request.auth.uid in resource.data.participants || resource.data.assignedToUid == request.auth.uid);
+      allow create: if isVerifiedUser() && isValidId(conversationId) && incoming().id == conversationId && (isSuperAdmin() || request.auth.uid in incoming().participants) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(conversationId) && (isSuperAdmin() || request.auth.uid in existing().participants || existing().assignedToUid == request.auth.uid) && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(conversationId);
+
+      match /messages/{messageId} {
+        allow get, list: if isValidId(conversationId) && isSignedIn() && (
+          isSuperAdmin() ||
+          request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants ||
+          get(/databases/$(database)/documents/conversations/$(conversationId)).data.assignedToUid == request.auth.uid
+        );
+        allow create: if isVerifiedUser() && isValidId(conversationId) && isValidId(messageId) && incoming().senderUid == request.auth.uid && incoming().createdAt == request.time && (
+          isSuperAdmin() ||
+          request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants
+        );
+      }
+    }
+
+    // Operational Transactional Email Delivery Queue (Admin/Super Admin only)
+    match /emailQueue/{itemId} {
+      allow get: if isAdminOrAbove() && isValidId(itemId);
+      allow list: if isAdminOrAbove();
+      allow create: if isAdminOrAbove() && isValidId(itemId) && incoming().id == itemId && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdminOrAbove() && isValidId(itemId) && incoming().id == existing().id && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(itemId);
+    }
+
+    // Legal & Policies Directory (Public read for published; Super Admin write)
+    match /legalPolicies/{policyId} {
+      allow get: if isValidId(policyId) && (existing().status == 'published' || isAdminOrAbove());
+      allow list: if resource.data.status == 'published' || isAdminOrAbove();
+      allow create: if isSuperAdmin() && isValidId(policyId) && incoming().id == policyId && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isSuperAdmin() && isValidId(policyId) && incoming().id == existing().id && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(policyId);
+    }
+
+    // Client Policy Acceptance Records (Immutable; owner creates and reads own; Admins read all)
+    match /policyAcceptances/{acceptanceId} {
+      allow get: if isSignedIn() && isValidId(acceptanceId) && (
+        isAdminOrAbove() ||
+        (resource == null && acceptanceId.matches('^' + request.auth.uid + '__.*')) ||
+        (resource != null && existing().userId == request.auth.uid)
+      );
+      allow list: if isAdminOrAbove() || (isVerifiedUser() && resource.data.userId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(acceptanceId)
+        && acceptanceId.matches('^' + request.auth.uid + '__.*')
+        && incoming().keys().hasAll(['userId', 'clientName', 'policyId', 'policyTitle', 'policyVersion', 'status', 'event', 'acceptedAt'])
+        && incoming().keys().hasOnly(['userId', 'clientName', 'policyId', 'policyTitle', 'policyVersion', 'status', 'event', 'acceptedAt'])
+        && incoming().userId == request.auth.uid
+        && incoming().clientName is string && incoming().clientName.size() >= 1 && incoming().clientName.size() <= 160
+        && incoming().policyId is string && incoming().policyId.size() >= 2 && incoming().policyId.size() <= 64
+        && incoming().policyTitle is string && incoming().policyTitle.size() >= 2 && incoming().policyTitle.size() <= 200
+        && incoming().policyVersion is string && incoming().policyVersion.size() >= 1 && incoming().policyVersion.size() <= 40
+        && incoming().status == 'accepted'
+        && incoming().event in ['registration', 'reacceptance', 'manual']
+        && incoming().acceptedAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Administrator-Controlled Section Access & Payment Configuration
+    function isValidSectionCurrency(c) {
+      return c in ['KES', 'USD', 'NGN', 'GHS', 'ZAR'];
+    }
+
+    function isValidSectionAccessConfig(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'description', 'accessMode', 'amount', 'currency',
+          'paymentType', 'billingPeriod', 'paymentReferencePrefix', 'paymentGateway',
+          'accessDurationDays', 'renewalRequired', 'gracePeriodDays', 'autoExpire',
+          'manualApprovalRequired', 'allowedClientUids', 'allowedAccountGroups',
+          'restrictedMessage', 'updatedBy', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'description', 'clientTabKey', 'accessMode', 'amount',
+          'promotionalAmount', 'promotionalLabel', 'currency', 'paymentType',
+          'billingPeriod', 'paymentReferencePrefix', 'paymentGateway',
+          'accessDurationDays', 'renewalRequired', 'gracePeriodDays', 'autoExpire',
+          'manualApprovalRequired', 'allowedClientUids', 'allowedAccountGroups',
+          'restrictedMessage', 'previousConfigSnapshot', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() >= 2 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 160
+        && data.description is string && data.description.size() <= 600
+        && (!('clientTabKey' in data) || (data.clientTabKey is string && data.clientTabKey.size() <= 60))
+        && data.accessMode in ['free', 'paid', 'restricted', 'account_based']
+        && isNonNegNumber(data.amount)
+        && (!('promotionalAmount' in data) || data.promotionalAmount == null || isNonNegNumber(data.promotionalAmount))
+        && (!('promotionalLabel' in data) || (data.promotionalLabel is string && data.promotionalLabel.size() <= 120))
+        && isValidSectionCurrency(data.currency)
+        && data.paymentType in ['one_time', 'recurring']
+        && data.billingPeriod in ['none', 'monthly', 'quarterly', 'annual']
+        && data.paymentReferencePrefix is string && data.paymentReferencePrefix.size() <= 24
+        && data.paymentGateway in ['paystack', 'manual_reference']
+        && isNonNegNumber(data.accessDurationDays)
+        && data.renewalRequired is bool
+        && isNonNegNumber(data.gracePeriodDays)
+        && data.autoExpire is bool
+        && data.manualApprovalRequired is bool
+        && data.allowedClientUids is list && data.allowedClientUids.size() <= 500
+        && data.allowedAccountGroups is list && data.allowedAccountGroups.size() <= 20
+        && data.restrictedMessage is string && data.restrictedMessage.size() <= 500
+        && (!('previousConfigSnapshot' in data) || (data.previousConfigSnapshot is string && data.previousConfigSnapshot.size() <= 2500))
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 160
+        && data.updatedAt is timestamp;
+    }
+
+    match /sectionAccessConfigs/{sectionId} {
+      allow get: if isValidId(sectionId) && isVerifiedUser();
+      allow list: if isVerifiedUser();
+      allow create, update: if isSuperAdmin()
+        && isValidId(sectionId)
+        && isValidSectionAccessConfig(incoming())
+        && incoming().id == sectionId
+        && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(sectionId);
+    }
+
+    // Individual Client Section Access Grants (Super Admin write only — prevents self-unlocking)
+    match /clientSectionAccess/{accessId} {
+      allow get: if isValidId(accessId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdminOrAbove());
+      allow list: if isAdminOrAbove() || (isVerifiedUser() && resource.data.userId == request.auth.uid);
+      allow create, update: if isSuperAdmin()
+        && isValidId(accessId)
+        && incoming().id == accessId
+        && incoming().userId is string && incoming().userId.size() >= 1 && incoming().userId.size() <= 128
+        && incoming().sectionId is string && incoming().sectionId.size() >= 1 && incoming().sectionId.size() <= 128
+        && incoming().status in ['active', 'pending_approval', 'expired', 'revoked']
+        && incoming().approvalStatus in ['approved', 'pending', 'rejected']
+        && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(accessId);
+    }
+
+    function isValidSectionAccessPayment(data) {
+      return data.keys().hasAll([
+          'id', 'reference', 'userId', 'clientName', 'clientEmail', 'sectionId',
+          'sectionName', 'expectedAmount', 'amountPaid', 'currency', 'paymentType',
+          'billingPeriod', 'gateway', 'status', 'gatewayStatus', 'accessActivated',
+          'paidAt', 'failureReason', 'refundReason', 'verifiedBy',
+          'verificationReceipt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'reference', 'userId', 'clientName', 'clientEmail', 'sectionId',
+          'sectionName', 'expectedAmount', 'amountPaid', 'currency', 'paymentType',
+          'billingPeriod', 'gateway', 'status', 'gatewayStatus', 'accessActivated',
+          'paidAt', 'failureReason', 'refundReason', 'verifiedBy',
+          'verificationReceipt', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() >= 4 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.reference is string && data.reference.size() >= 4 && data.reference.size() <= 100
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 160
+        && data.clientEmail is string && data.clientEmail.size() >= 3 && data.clientEmail.size() <= 160
+        && data.sectionId is string && data.sectionId.size() >= 1 && data.sectionId.size() <= 128
+        && data.sectionName is string && data.sectionName.size() >= 1 && data.sectionName.size() <= 160
+        && isNonNegNumber(data.expectedAmount)
+        && isNonNegNumber(data.amountPaid)
+        && isValidSectionCurrency(data.currency)
+        && data.paymentType in ['one_time', 'recurring']
+        && data.billingPeriod in ['none', 'monthly', 'quarterly', 'annual']
+        && data.gateway in ['paystack', 'manual_reference']
+        && data.status in ['initiated', 'pending_verification', 'verified', 'failed', 'refund_requested', 'refunded', 'reversed']
+        && data.gatewayStatus is string && data.gatewayStatus.size() <= 80
+        && data.accessActivated is bool
+        && data.paidAt is string && data.paidAt.size() <= 60
+        && data.failureReason is string && data.failureReason.size() <= 400
+        && data.refundReason is string && data.refundReason.size() <= 400
+        && data.verifiedBy is string && data.verifiedBy.size() <= 160
+        && data.verificationReceipt is string && data.verificationReceipt.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Section Access Payments (clients cannot self-mark verified or activate access)
+    match /sectionAccessPayments/{paymentId} {
+      allow get: if isValidId(paymentId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdminOrAbove());
+      allow list: if isAdminOrAbove() || (isVerifiedUser() && resource.data.userId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(paymentId)
+        && isValidSectionAccessPayment(incoming())
+        && incoming().id == paymentId
+        && incoming().reference == paymentId
+        && incoming().userId == request.auth.uid
+        && incoming().status in ['initiated', 'pending_verification']
+        && incoming().accessActivated == false
+        && incoming().verifiedBy == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(paymentId)
+        && isValidSectionAccessPayment(incoming())
+        && incoming().id == existing().id
+        && incoming().reference == existing().reference
+        && incoming().userId == existing().userId
+        && incoming().sectionId == existing().sectionId
+        && incoming().expectedAmount == existing().expectedAmount
+        && incoming().currency == existing().currency
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (
+            existing().userId == request.auth.uid
+            && existing().status in ['initiated', 'pending_verification']
+            && incoming().status in ['pending_verification', 'failed']
+            && incoming().accessActivated == false
+            && incoming().verifiedBy == ''
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'amountPaid', 'gatewayStatus', 'paidAt',
+              'verificationReceipt', 'failureReason', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().userId == request.auth.uid
+            && existing().status == 'verified'
+            && incoming().status == 'refund_requested'
+            && incoming().accessActivated == existing().accessActivated
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'refundReason', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Academic Marketplace Categories (Public read for active; Super Admin write)
+    match /academicCategories/{categoryId} {
+      allow get: if isValidId(categoryId) && (existing().active == true || isAdminOrAbove());
+      allow list: if resource.data.active == true || isAdminOrAbove();
+      allow create, update: if isSuperAdmin()
+        && isValidId(categoryId)
+        && incoming().id == categoryId
+        && incoming().name is string && incoming().name.size() >= 2 && incoming().name.size() <= 120
+        && incoming().active is bool
+        && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(categoryId);
+    }
+
+    // Academic Marketplace Services (Public read for published; Super Admin write)
+    match /academicServices/{serviceId} {
+      allow get: if isValidId(serviceId) && (existing().status == 'published' || isAdminOrAbove());
+      allow list: if resource.data.status == 'published' || isAdminOrAbove();
+      allow create, update: if isSuperAdmin()
+        && isValidId(serviceId)
+        && incoming().id == serviceId
+        && incoming().name is string && incoming().name.size() >= 2 && incoming().name.size() <= 160
+        && incoming().status in ['draft', 'published', 'unpublished', 'archived']
+        && incoming().isPaid is bool
+        && isNonNegNumber(incoming().price)
+        && isValidSectionCurrency(incoming().currency)
+        && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(serviceId);
+    }
+
+    // Academic Service Requests (Owner read/create/narrow-update; Admin/Staff processing)
+    match /academicRequests/{requestId} {
+      allow get: if isValidId(requestId) && isVerifiedUser() && (
+        existing().userId == request.auth.uid ||
+        isAdminOrAbove() ||
+        (isStaffOrAbove() && existing().assignedToUid == request.auth.uid)
+      );
+      allow list: if isAdminOrAbove() ||
+        (isVerifiedUser() && resource.data.userId == request.auth.uid) ||
+        (isStaffOrAbove() && resource.data.assignedToUid == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(requestId)
+        && incoming().id == requestId
+        && incoming().reference == requestId
+        && incoming().userId == request.auth.uid
+        && incoming().status in ['submitted', 'awaiting_payment']
+        && incoming().paymentStatus in ['not_required', 'awaiting_payment']
+        && incoming().paymentVerified == false
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(requestId)
+        && incoming().id == existing().id
+        && incoming().reference == existing().reference
+        && incoming().userId == existing().userId
+        && incoming().serviceId == existing().serviceId
+        && incoming().amount == existing().amount
+        && incoming().currency == existing().currency
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdminOrAbove() ||
+          (isStaffOrAbove() && existing().assignedToUid == request.auth.uid && incoming().paymentVerified == existing().paymentVerified) ||
+          (
+            existing().userId == request.auth.uid
+            && incoming().paymentVerified == false
+            && (
+              (existing().paymentStatus == 'awaiting_payment' && incoming().paymentStatus in ['pending_verification', 'failed'] && incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'paymentReceipt', 'latestUpdate', 'updatedAt'])) ||
+              (existing().status in ['submitted', 'awaiting_payment', 'under_review'] && incoming().status == 'cancelled' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'latestUpdate', 'updates', 'updatedAt'])) ||
+              (existing().status == 'awaiting_client_info' && incoming().status == 'under_review' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'latestUpdate', 'updates', 'updatedAt']))
+            )
+          )
+        );
+      allow delete: if isSuperAdmin() && isValidId(requestId);
+    }
+
+    // Independent External Partner Platforms (Public read for published & active; Super Admin write)
+    match /partnerPlatforms/{platformId} {
+      allow get: if isValidId(platformId) && ((existing().published == true && existing().active == true) || isAdminOrAbove());
+      allow list: if (resource.data.published == true && resource.data.active == true) || isAdminOrAbove();
+      allow create, update: if isSuperAdmin()
+        && isValidId(platformId)
+        && incoming().id == platformId
+        && incoming().name is string && incoming().name.size() >= 1 && incoming().name.size() <= 100
+        && incoming().url is string && incoming().url.matches('^https://.*')
+        && (!('logoUrl' in incoming()) || incoming().logoUrl == '' || (incoming().logoUrl is string && (incoming().logoUrl.matches('^https://.*') || incoming().logoUrl.matches('^/logos/[a-zA-Z0-9._-]+$'))))
+        && (!('logoStoragePath' in incoming()) || incoming().logoStoragePath == '' || (incoming().logoStoragePath is string && incoming().logoStoragePath.matches('^partnerLogos/.*')))
+        && (!('logoRemoved' in incoming()) || incoming().logoRemoved is bool)
+        && incoming().published is bool
+        && incoming().active is bool
+        && incoming().comingSoon is bool
+        && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(platformId);
+    }
+
+    // Legacy Student Profiles (Preserved read-only; Super Admin migration status tags only)
+    match /studentProfiles/{profileId} {
+      allow get: if isAdminOrAbove() && isValidId(profileId);
+      allow list: if isAdminOrAbove();
+      allow update: if isSuperAdmin() && isValidId(profileId) && incoming().diff(existing()).affectedKeys().hasOnly(['migratedToClientUid', 'migrationStatus', 'migrationNote']);
+    }
+
+    // -----------------------------------------------------------------------
+    // Video Task Attendance, Active Viewing & Participation Verification
+    // -----------------------------------------------------------------------
+
+    // Viewing Sessions: clients can only access their own sessions; cannot forge final verification
+    match /videoViewingSessions/{sessionId} {
+      allow get: if isValidId(sessionId) && isSignedIn() && (existing().userId == request.auth.uid || isStaffOrAbove());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isStaffOrAbove());
+      allow create: if isVerifiedUser()
+        && isValidId(sessionId)
+        && incoming().id == sessionId
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'SESSION_ACTIVE'
+        && incoming().instructionsAcknowledged == true
+        && incoming().monitoringDisclosed == true
+        && incoming().serverReceiptIssued == false
+        && incoming().serverValidationPassed == false
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(sessionId) && isSignedIn() && incoming().updatedAt == request.time && (
+        (
+          existing().userId == request.auth.uid
+          && incoming().userId == existing().userId
+          && incoming().taskId == existing().taskId
+          && incoming().sessionReference == existing().sessionReference
+          && incoming().createdAt == existing().createdAt
+          && existing().status in ['NOT_STARTED', 'SESSION_ACTIVE', 'VERIFICATION_REQUIRED', 'INTERRUPTED']
+          && (
+            incoming().status in ['SESSION_ACTIVE', 'VERIFICATION_REQUIRED', 'INTERRUPTED', 'FAILED']
+            || (
+              incoming().status in ['VIEWING_VERIFIED', 'REVIEW_REQUIRED', 'COMPLETED']
+              && incoming().serverReceiptIssued == true
+              && incoming().serverSignature is string
+              && incoming().serverSignature.matches('^[a-f0-9]{64}$')
+              && incoming().completionRef is string
+              && incoming().completionRef.size() >= 6
+            )
+          )
+        )
+        || (
+          isStaffOrAbove()
+          && incoming().userId == existing().userId
+          && incoming().taskId == existing().taskId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewStatus', 'reviewerNote', 'reviewedBy', 'reviewedAtIso', 'updatedAt'])
+        )
+      );
+      allow delete: if isSuperAdmin() && isValidId(sessionId);
+    }
+
+    // Official Attendance Records: immutable evidence; clients can read own only and cannot edit
+    match /videoAttendanceRecords/{recordId} {
+      allow get: if isValidId(recordId) && isSignedIn() && (existing().userId == request.auth.uid || isStaffOrAbove());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isStaffOrAbove());
+      allow create: if isVerifiedUser()
+        && isValidId(recordId)
+        && incoming().id == recordId
+        && (
+          isStaffOrAbove()
+          || (
+            incoming().userId == request.auth.uid
+            && incoming().serverSignature is string
+            && incoming().serverSignature.matches('^[a-f0-9]{64}$')
+            && incoming().completionRef is string
+            && incoming().completionRef.size() >= 6
+          )
+        )
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isStaffOrAbove()
+        && isValidId(recordId)
+        && incoming().userId == existing().userId
+        && incoming().sessionId == existing().sessionId
+        && incoming().serverSignature == existing().serverSignature
+        && incoming().verifiedForegroundSeconds == existing().verifiedForegroundSeconds
+        && incoming().diff(existing()).affectedKeys().hasOnly(['reviewStatus', 'status', 'reviewerNote', 'reviewedBy', 'reviewedAtIso', 'linkedReviewId', 'updatedAt'])
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Verification Question Bank: NEVER readable by clients (protects correct answers)
+    match /videoVerificationQuestions/{questionId} {
+      allow get, list: if isStaffOrAbove();
+      allow create: if isStaffOrAbove()
+        && isValidId(questionId)
+        && incoming().id == questionId
+        && incoming().prompt is string && incoming().prompt.size() >= 5 && incoming().prompt.size() <= 500
+        && incoming().options is list && incoming().options.size() >= 2 && incoming().options.size() <= 6
+        && incoming().correctIndex is int && incoming().correctIndex >= 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isStaffOrAbove() && isValidId(questionId) && incoming().id == existing().id && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(questionId);
+    }
+
+    // Verification Responses: append-only per client session
+    match /videoVerificationResponses/{responseId} {
+      allow get: if isValidId(responseId) && isSignedIn() && (existing().userId == request.auth.uid || isStaffOrAbove());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isStaffOrAbove());
+      allow create: if isVerifiedUser()
+        && isValidId(responseId)
+        && incoming().id == responseId
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Session Events: append-only audit trail
+    match /videoSessionEvents/{eventId} {
+      allow get: if isValidId(eventId) && isSignedIn() && (existing().userId == request.auth.uid || isStaffOrAbove());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isStaffOrAbove());
+      allow create: if isVerifiedUser()
+        && isValidId(eventId)
+        && incoming().id == eventId
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Video Completion Records: unique, duplicate-safe completion linked to task review queue
+    match /videoCompletionRecords/{completionId} {
+      allow get: if isValidId(completionId) && isSignedIn() && (existing().userId == request.auth.uid || isStaffOrAbove());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isStaffOrAbove());
+      allow create: if isVerifiedUser()
+        && isValidId(completionId)
+        && incoming().id == completionId
+        && incoming().userId == request.auth.uid
+        && incoming().serverSignature is string
+        && incoming().serverSignature.matches('^[a-f0-9]{64}$')
+        && incoming().reviewStatus == 'pending_review'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isStaffOrAbove()
+        && isValidId(completionId)
+        && incoming().userId == existing().userId
+        && incoming().serverSignature == existing().serverSignature
+        && incoming().diff(existing()).affectedKeys().hasOnly(['reviewStatus', 'status', 'payoutTxId', 'updatedAt'])
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Video Integrity Alerts (Policy & Compliance Centre)
+    match /videoIntegrityAlerts/{alertId} {
+      allow get, list: if isStaffOrAbove();
+      allow create: if isVerifiedUser()
+        && isValidId(alertId)
+        && incoming().id == alertId
+        && (isStaffOrAbove() || (incoming().userId == request.auth.uid && incoming().status == 'open'))
+        && incoming().severity in ['low', 'medium', 'high']
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isStaffOrAbove()
+        && isValidId(alertId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'investigatedBy', 'resolutionNote', 'updatedAt'])
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // -----------------------------------------------------------------------
+    // Policy & Compliance, Fraud Detection, Account Protection & Enforcement
+    // -----------------------------------------------------------------------
+
+    // Policy Rules & Screening Configuration (Admin/Staff read; Super Admin write)
+    match /policyRules/{ruleId} {
+      allow get, list: if isStaffOrAbove();
+      allow create, update: if isSuperAdmin() && isValidId(ruleId) && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(ruleId);
+    }
+
+    match /screeningConfiguration/{configId} {
+      allow get, list: if isStaffOrAbove();
+      allow create, update: if isSuperAdmin() && isValidId(configId) && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Versioned Managed Policies (Public read published; Super Admin write)
+    match /managedPolicies/{policyId} {
+      allow get: if isValidId(policyId) && (existing().status == 'published' || isStaffOrAbove());
+      allow list: if resource.data.status == 'published' || isStaffOrAbove();
+      allow create, update: if isSuperAdmin() && isValidId(policyId) && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Policy Checks (Staff/Admin read; verified users create own check record via screening result; immutable)
+    match /policyChecks/{checkId} {
+      allow get, list: if isStaffOrAbove();
+      allow create: if isVerifiedUser()
+        && isValidId(checkId)
+        && (isStaffOrAbove() || incoming().clientUid == request.auth.uid)
+        && incoming().outcome in ['CLEAR', 'REVIEW_REQUIRED', 'FLAGGED', 'HIGH_CONFIDENCE_FRAUD', 'SCAN_FAILED']
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Compliance Alerts (Staff/Admin only read/manage; clients cannot suppress)
+    match /complianceAlerts/{alertId} {
+      allow get, list: if isStaffOrAbove();
+      allow create: if isVerifiedUser()
+        && isValidId(alertId)
+        && (isStaffOrAbove() || (incoming().clientUid == request.auth.uid && incoming().status == 'open'))
+        && incoming().priority in ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW']
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isStaffOrAbove()
+        && isValidId(alertId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'assignedToUid', 'assignedToEmail', 'acknowledgedBy', 'acknowledgedAtIso', 'updatedAt'])
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Fraud & Violation Investigation Cases (Staff/Admin read/manage; clients cannot alter or read confidential cases)
+    match /fraudCases/{caseId} {
+      allow get, list: if isStaffOrAbove();
+      allow create: if isVerifiedUser()
+        && isValidId(caseId)
+        && (isStaffOrAbove() || (incoming().clientUid == request.auth.uid && incoming().status in ['NEW', 'AUTOMATICALLY_FLAGGED', 'RESTRICTION_APPLIED']))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isStaffOrAbove()
+        && isValidId(caseId)
+        && incoming().clientUid == existing().clientUid
+        && incoming().caseReference == existing().caseReference
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Client Account Restrictions (Client reads own active status; cannot modify)
+    match /clientRestrictions/{restrictionId} {
+      allow get: if isValidId(restrictionId) && isSignedIn() && (existing().clientUid == request.auth.uid || isStaffOrAbove());
+      allow list: if isSignedIn() && (resource.data.clientUid == request.auth.uid || isStaffOrAbove());
+      allow create: if isVerifiedUser()
+        && isValidId(restrictionId)
+        && (isStaffOrAbove() || (incoming().clientUid == request.auth.uid && incoming().appliedByType == 'automated_rule' && incoming().active == true))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isStaffOrAbove()
+        && isValidId(restrictionId)
+        && incoming().clientUid == existing().clientUid
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Client Compliance Notifications (Owner reads own & can mark read only)
+    match /clientNotifications/{notifId} {
+      allow get: if isValidId(notifId) && isSignedIn() && (existing().userId == request.auth.uid || isStaffOrAbove());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isStaffOrAbove());
+      allow create: if isVerifiedUser()
+        && isValidId(notifId)
+        && (isStaffOrAbove() || incoming().userId == request.auth.uid)
+        && incoming().createdAt == request.time;
+      allow update: if isSignedIn() && (
+        (existing().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['read']))
+        || isStaffOrAbove()
+      );
+      allow delete: if false;
+    }
+
+    // Client Appeals (Owner reads own & creates; Staff/Admin review)
+    match /appeals/{appealId} {
+      allow get: if isValidId(appealId) && isSignedIn() && (existing().userId == request.auth.uid || isStaffOrAbove());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isStaffOrAbove());
+      allow create: if isVerifiedUser()
+        && isValidId(appealId)
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'SUBMITTED'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isStaffOrAbove()
+        && isValidId(appealId)
+        && incoming().userId == existing().userId
+        && incoming().caseReference == existing().caseReference
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Immutable Appeal Decisions (Owner reads own; Staff/Admin create; no update/delete)
+    match /appealDecisions/{decisionId} {
+      allow get: if isValidId(decisionId) && isSignedIn() && (existing().userId == request.auth.uid || isStaffOrAbove());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isStaffOrAbove());
+      allow create: if isStaffOrAbove() && isValidId(decisionId) && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Confidential Investigation Notes & Decisions (STRICTLY Staff/Admin; NEVER clients)
+    match /complianceNotes/{noteId} {
+      allow get, list: if isStaffOrAbove();
+      allow create: if isStaffOrAbove() && isValidId(noteId) && incoming().authorUid == request.auth.uid && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /complianceDecisions/{decisionId} {
+      allow get, list: if isStaffOrAbove();
+      allow create: if isStaffOrAbove() && isValidId(decisionId) && incoming().actorUid == request.auth.uid && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Append-Only Immutable Compliance Audit Logs
+    match /complianceAuditLogs/{logId} {
+      allow get, list: if isStaffOrAbove();
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && (isStaffOrAbove() || incoming().actorType == 'automated_rule')
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Notification Delivery Logs (Staff/Admin read; append-only)
+    match /notificationDeliveryLogs/{logId} {
+      allow get, list: if isStaffOrAbove();
+      allow create: if isVerifiedUser() && isValidId(logId) && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // -----------------------------------------------------------------------
+    // Monthly Client Account Activation & Membership Governance
+    // -----------------------------------------------------------------------
+
+    match /membershipSettings/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if isAdminOrAbove();
+      allow create, update: if isSuperAdmin() && isValidId(docId) && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /clientMemberships/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdminOrAbove());
+      allow list: if isAdminOrAbove() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && (
+          isSuperAdmin() || (
+            isOwner(userId)
+            && incoming().userId == request.auth.uid
+            && incoming().membershipStatus in ['AWAITING_PAYMENT', 'PAYMENT_PENDING', 'EXEMPT_OFF']
+          )
+        )
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && incoming().userId == existing().userId
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() || (
+            isOwner(userId)
+            && incoming().membershipStatus in ['AWAITING_PAYMENT', 'PAYMENT_PENDING', 'EXEMPT_OFF', 'ACTIVE']
+            && (
+              incoming().membershipStatus != 'ACTIVE' || (
+                incoming().lastPaymentId is string
+                && incoming().lastPaymentId.size() >= 6
+                && getAfter(/databases/$(database)/documents/membershipPayments/$(incoming().lastPaymentId)).data.userId == request.auth.uid
+                && getAfter(/databases/$(database)/documents/membershipPayments/$(incoming().lastPaymentId)).data.status == 'verified'
+                && getAfter(/databases/$(database)/documents/membershipPayments/$(incoming().lastPaymentId)).data.receiptHash.matches('^[a-f0-9]{64}$')
+              )
+            )
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /membershipPayments/{paymentId} {
+      allow get: if isValidId(paymentId) && isSignedIn() && (existing().userId == request.auth.uid || isAdminOrAbove());
+      allow list: if isAdminOrAbove() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(paymentId)
+        && incoming().id == paymentId
+        && (isSuperAdmin() || incoming().userId == request.auth.uid)
+        && incoming().status in ['initiated', 'pending_verification', 'verified', 'failed']
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(paymentId)
+        && incoming().userId == existing().userId
+        && incoming().reference == existing().reference
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() || (
+            existing().userId == request.auth.uid
+            && existing().status != 'verified'
+            && incoming().status in ['pending_verification', 'verified', 'failed']
+            && (
+              incoming().status != 'verified' ||
+              (incoming().receiptHash is string && incoming().receiptHash.matches('^[a-f0-9]{64}$'))
+            )
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /membershipRenewals/{renewalId} {
+      allow get: if isValidId(renewalId) && isSignedIn() && (existing().userId == request.auth.uid || isAdminOrAbove());
+      allow list: if isAdminOrAbove() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(renewalId)
+        && (isSuperAdmin() || incoming().userId == request.auth.uid)
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /membershipExemptions/{exemptionId} {
+      allow get: if isValidId(exemptionId) && isSignedIn() && (existing().userId == request.auth.uid || isAdminOrAbove());
+      allow list: if isAdminOrAbove() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(exemptionId)
+        && (isSuperAdmin() || (incoming().userId == request.auth.uid && incoming().type == 'system_off_waiver'))
+        && incoming().createdAt == request.time;
+      allow update: if isSuperAdmin() && isValidId(exemptionId);
+      allow delete: if false;
+    }
+
+    match /membershipAuditLogs/{logId} {
+      allow get, list: if isAdminOrAbove();
+      allow create: if isAdminOrAbove() && isValidId(logId) && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // -----------------------------------------------------------------------
+    // Client Referral Programme (Strict 1-Owner, 1-Reward, No Self-Referral)
+    // -----------------------------------------------------------------------
+
+    match /referralProgrammeSettings/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if isAdminOrAbove();
+      allow create, update: if isSuperAdmin() && isValidId(docId) && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /referralCodes/{codeId} {
+      // Exact code lookup allowed for registration validation; listing restricted to owner/admin
+      allow get: if isValidId(codeId);
+      allow list: if isAdminOrAbove() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(codeId)
+        && incoming().code == codeId
+        && (isSuperAdmin() || incoming().ownerUid == request.auth.uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSuperAdmin() && isValidId(codeId) && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /clientReferrals/{referredUid} {
+      allow get: if isValidId(referredUid) && isSignedIn() && (
+        isAdminOrAbove() ||
+        (resource == null && referredUid == request.auth.uid) ||
+        (resource != null && (existing().referrerUid == request.auth.uid || existing().referredUid == request.auth.uid))
+      );
+      allow list: if isAdminOrAbove() || (
+        isSignedIn() && (
+          resource.data.referrerUid == request.auth.uid ||
+          resource.data.referredUid == request.auth.uid
+        )
+      );
+      // Keyed by referredUid: strictly ONE referral owner per client, verified active code match, and NO self-referral
+      allow create: if isVerifiedUser()
+        && isValidId(referredUid)
+        && incoming().id == referredUid
+        && incoming().referredUid == referredUid
+        && (incoming().referredUid == request.auth.uid || isAdminOrAbove())
+        && incoming().referrerUid is string && isValidId(incoming().referrerUid)
+        && incoming().referrerUid != incoming().referredUid
+        && incoming().referralCode is string && isValidId(incoming().referralCode)
+        && exists(/databases/$(database)/documents/referralCodes/$(incoming().referralCode))
+        && get(/databases/$(database)/documents/referralCodes/$(incoming().referralCode)).data.active == true
+        && get(/databases/$(database)/documents/referralCodes/$(incoming().referralCode)).data.ownerUid == incoming().referrerUid
+        && incoming().adminVerificationStatus == 'pending'
+        && incoming().qualificationStatus == 'pending'
+        && incoming().rewardStatus == 'not_eligible'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(referredUid)
+        && incoming().referrerUid == existing().referrerUid
+        && incoming().referredUid == existing().referredUid
+        && incoming().referralCode == existing().referralCode
+        && incoming().updatedAt == request.time
+        && (
+          isAdminOrAbove() || (
+            existing().referredUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'emailVerified', 'profileCompleted', 'activationStatus',
+              'activationVerifiedAtIso', 'stage', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /referralQualificationRecords/{recordId} {
+      allow get, list: if isAdminOrAbove();
+      allow create: if isVerifiedUser()
+        && isValidId(recordId)
+        && incoming().id == recordId
+        && incoming().referralId is string && isValidId(incoming().referralId)
+        && (isAdminOrAbove() || incoming().referralId == request.auth.uid)
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /referralRewards/{rewardId} {
+      allow get: if isValidId(rewardId) && isSignedIn() && (existing().referrerUid == request.auth.uid || isAdminOrAbove());
+      allow list: if isAdminOrAbove() || (isSignedIn() && resource.data.referrerUid == request.auth.uid);
+      allow create: if isAdminOrAbove() && isValidId(rewardId) && incoming().id == rewardId && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdminOrAbove() && isValidId(rewardId) && incoming().referrerUid == existing().referrerUid && incoming().referredUid == existing().referredUid && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /referralAuditLogs/{logId} {
+      allow get, list: if isAdminOrAbove();
+      allow create: if isAdminOrAbove() && isValidId(logId) && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /workplaceAccessLinks/{linkId} {
+      // Strictly owner-only get (never reveals other clients' links) or authorised admin governance
+      allow get: if isValidId(linkId) && isSignedIn() && (
+        isAdminOrAbove() ||
+        (resource != null && existing().clientUid == request.auth.uid)
+      );
+      allow list: if isAdminOrAbove();
+      allow create: if isAdminOrAbove()
+        && isValidId(linkId)
+        && incoming().keys().hasAll([
+          'id', 'clientUid', 'targetPath', 'tokenHash', 'expiresAtIso',
+          'status', 'createdByUid', 'createdByEmail', 'createdAtIso', 'openCount',
+          'createdAt', 'updatedAt'
+        ])
+        && incoming().id == linkId
+        && isValidId(incoming().clientUid)
+        && incoming().targetPath == '/client'
+        && incoming().tokenHash is string && incoming().tokenHash.size() == 64
+        && incoming().status == 'active'
+        && incoming().createdByUid == request.auth.uid
+        && incoming().openCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(linkId)
+        && incoming().id == existing().id
+        && incoming().clientUid == existing().clientUid
+        && incoming().tokenHash == existing().tokenHash
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdminOrAbove() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'revokedAtIso', 'revokedByEmail', 'revocationReason',
+            'lastSharedChannel', 'lastSharedAtIso', 'lastOpenedAtIso', 'openCount', 'updatedAt'
+          ])) ||
+          (existing().clientUid == request.auth.uid
+            && existing().status == 'active'
+            && incoming().openCount == existing().openCount + 1
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'lastOpenedAtIso', 'openCount', 'updatedAt'
+            ]))
+        );
+      allow delete: if false;
+    }
+
+    // Manual Payments (strictly manual admin verification only; zero self-approval)
+    match /manualPayments/{paymentId} {
+      allow get: if isValidId(paymentId) && isSignedIn() && (
+        isAdminOrAbove() ||
+        (resource != null && existing().userId == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (
+        isAdminOrAbove() ||
+        resource.data.userId == request.auth.uid
+      );
+      allow create: if isVerifiedUser()
+        && isValidId(paymentId)
+        && incoming().id == paymentId
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'PENDING_VERIFICATION'
+        && incoming().submittedAmount is number && incoming().submittedAmount > 0
+        && incoming().activationApplied == false
+        && incoming().renewalApplied == false
+        && incoming().reviewedByUid == ''
+        && incoming().approvedAtIso == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(paymentId)
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdminOrAbove() && existing().status != 'APPROVED') ||
+          (isVerifiedUser()
+            && existing().userId == request.auth.uid
+            && existing().status == 'CORRECTION_REQUIRED'
+            && incoming().status == 'PENDING_VERIFICATION'
+            && incoming().submittedAmount is number && incoming().submittedAmount > 0
+            && incoming().resubmissionCount == existing().resubmissionCount + 1
+            && incoming().activationApplied == false
+            && incoming().renewalApplied == false
+            && incoming().approvedAtIso == ''
+            && incoming().reviewedByUid == existing().reviewedByUid)
+        );
+      allow delete: if false;
+    }
+
+    // Duplicate transaction code locks (immutable after creation)
+    match /manualTxCodes/{code} {
+      allow get: if isSignedIn() && isValidId(code);
+      allow list: if isAdminOrAbove();
+      allow create: if isVerifiedUser()
+        && isValidId(code)
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Transactional email delivery logs (immutable)
+    match /emailDeliveryLogs/{logId} {
+      allow get, list: if isAdminOrAbove();
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && incoming().id == logId
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+  }
+}
+

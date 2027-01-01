@@ -1,0 +1,111 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Global default deny
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // Bound strictly to the active TASKPAY.COM Firestore database
+    function isSuperAdmin() {
+      return isSignedIn() && (
+        (
+          firestore.exists(/databases/ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d/documents/admins/$(request.auth.uid)) &&
+          firestore.get(/databases/ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d/documents/admins/$(request.auth.uid)).data.role == 'super_admin'
+        ) || (
+          firestore.exists(/databases/ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d/documents/users/$(request.auth.uid)) &&
+          firestore.get(/databases/ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d/documents/users/$(request.auth.uid)).data.role == 'super_admin' &&
+          firestore.get(/databases/ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d/documents/users/$(request.auth.uid)).data.status == 'active'
+        )
+      );
+    }
+
+    function isAdminOrStaff() {
+      return isSuperAdmin() || (
+        isSignedIn() &&
+        firestore.exists(/databases/ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d/documents/users/$(request.auth.uid)) &&
+        firestore.get(/databases/ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d/documents/users/$(request.auth.uid)).data.role in ['staff', 'admin', 'super_admin'] &&
+        firestore.get(/databases/ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d/documents/users/$(request.auth.uid)).data.status == 'active'
+      );
+    }
+
+    function isAllowedDocumentFile() {
+      return request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType.matches('^(application/pdf|application/msword|application/vnd\\.openxmlformats-officedocument\\.(wordprocessingml\\.document|spreadsheetml\\.sheet|presentationml\\.presentation)|application/vnd\\.ms-excel|text/plain|text/csv|image/png|image/jpeg|image/webp)$');
+    }
+
+    function isAllowedEvidenceFile() {
+      return request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType.matches('^(application/pdf|image/png|image/jpeg|image/webp)$');
+    }
+
+    function isAllowedProfileImage() {
+      return request.resource.size > 0
+        && request.resource.size <= 3 * 1024 * 1024
+        && request.resource.contentType.matches('^(image/png|image/jpeg|image/webp)$');
+    }
+
+    function isAllowedPartnerLogo() {
+      return request.resource.size > 0
+        && request.resource.size <= 2 * 1024 * 1024
+        && request.resource.contentType.matches('^(image/png|image/jpeg|image/webp|image/svg\\+xml)$');
+    }
+
+    // Client profile images (private to owner and authorized admin/staff)
+    match /profilePhotos/{userId}/{fileName} {
+      allow read: if isOwner(userId) || isAdminOrStaff();
+      allow write: if isOwner(userId) && isAllowedProfileImage();
+      allow delete: if isOwner(userId) || isSuperAdmin();
+    }
+
+    // Manual payment evidence (strictly private to owner and authorized admin/staff; never deletable by clients)
+    match /paymentEvidence/{userId}/{paymentId}/{fileName} {
+      allow read: if isOwner(userId) || isAdminOrStaff();
+      allow write: if isOwner(userId) && isValidId(paymentId) && isAllowedEvidenceFile();
+      allow delete: if isSuperAdmin();
+    }
+
+    // Client verification / supporting documents (strictly private, never public)
+    match /clientDocuments/{userId}/{docId}/{fileName} {
+      allow read: if isOwner(userId) || isAdminOrStaff();
+      allow write: if isOwner(userId) && isValidId(docId) && isAllowedDocumentFile();
+      allow delete: if isSuperAdmin();
+    }
+
+    // Client task attachments & supporting evidence
+    match /taskAttachments/{userId}/{taskId}/{fileName} {
+      allow read: if isOwner(userId) || isAdminOrStaff();
+      allow write: if isOwner(userId) && isValidId(taskId) && isAllowedDocumentFile();
+      allow delete: if isSuperAdmin();
+    }
+
+    // Client attachments for Academic Marketplace requests
+    match /academicRequests/{userId}/{requestId}/{fileName} {
+      allow read: if isOwner(userId) || isAdminOrStaff();
+      allow write: if isOwner(userId) && isValidId(requestId) && isAllowedDocumentFile();
+      allow delete: if isSuperAdmin();
+    }
+
+    // Official Partner Platform Logos (Public read; Super Admin upload/replace/delete)
+    match /partnerLogos/{platformId}/{fileName} {
+      allow read: if true;
+      allow write: if isSuperAdmin() && isValidId(platformId) && isAllowedPartnerLogo();
+      allow delete: if isSuperAdmin();
+    }
+  }
+}
